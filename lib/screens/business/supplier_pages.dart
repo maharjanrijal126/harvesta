@@ -239,9 +239,10 @@ class _SupplierComparisonPageState extends State<SupplierComparisonPage> {
   Future<void> _choose(Product p) async {
     final q = _qty > p.qtyKg ? p.qtyKg : _qty;
     final ok = await addToCart(context, p, q);
-    if (ok && mounted)
+    if (ok && mounted) {
       Navigator.of(context)
           .push(MaterialPageRoute(builder: (_) => const CartPage()));
+    }
   }
 
   @override

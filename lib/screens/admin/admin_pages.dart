@@ -5,6 +5,7 @@ import '../../core/theme.dart';
 import '../../core/utils.dart';
 import '../../core/widgets.dart';
 import '../../models/models.dart';
+import '../../services/api_client.dart';
 import '../../services/db.dart';
 
 Widget _stat(String label, String value, String sub) => Expanded(
@@ -131,7 +132,7 @@ class AdminVerification extends StatelessWidget {
   const AdminVerification({super.key});
 
   Future<void> _decide(BuildContext context, AppUser f, String status) async {
-    await Db.setVerification(f.uid, status);
+    await ApiClient.instance.postJson('/admin/verify', body: {'uid': f.uid, 'status': status});
     if (context.mounted) snack(context, '${f.farmName} marked as $status.');
   }
 
@@ -497,8 +498,9 @@ class AdminReports extends StatelessWidget {
           ),
           PrimaryButton('Export report (copy CSV)', () async {
             await Clipboard.setData(ClipboardData(text: csv()));
-            if (context.mounted)
+            if (context.mounted) {
               snack(context, 'Report copied to clipboard as CSV.');
+            }
           }, icon: Icons.download),
           const SizedBox(height: 12),
           Row(

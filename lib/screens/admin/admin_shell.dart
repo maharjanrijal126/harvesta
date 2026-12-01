@@ -4,6 +4,7 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../../models/models.dart';
 import '../../services/db.dart';
+import '../notifications_page.dart';
 import 'admin_pages.dart';
 
 class AdminShell extends StatelessWidget {
@@ -22,6 +23,7 @@ class AdminShell extends StatelessWidget {
           style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
         ),
         actions: [
+          NotificationBell(uid: user.uid),
           Live<List<HOrder>>(
             create: Db.watchAllOrders,
             builder: (c, orders) => Center(

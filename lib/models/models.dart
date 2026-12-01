@@ -52,8 +52,9 @@ class AppUser {
   bool get isVerified => verificationStatus == 'verified';
 
   String get displayName {
-    if (role == 'business')
+    if (role == 'business') {
       return businessName.isNotEmpty ? businessName : name;
+    }
     if (role == 'farmer') return farmName.isNotEmpty ? farmName : name;
     return name.isNotEmpty ? name : email;
   }
@@ -416,4 +417,37 @@ class Schedule {
     'startDate': Timestamp.fromDate(startDate),
     'paused': paused,
   };
+}
+
+/// A persisted in-app notification. Stored in `notifications/{uid}/items`.
+/// category: orders | schedule | verification | payout | admin
+class AppNotification {
+  const AppNotification({
+    required this.id,
+    required this.title,
+    required this.body,
+    required this.category,
+    required this.read,
+    required this.createdAt,
+    this.data = const {},
+  });
+
+  final String id, title, body, category;
+  final bool read;
+  final DateTime createdAt;
+  final Map<String, String> data;
+
+  factory AppNotification.fromDoc(QueryDocumentSnapshot<Map<String, dynamic>> d) {
+    final m = d.data();
+    final rawData = (m['data'] ?? {}) as Map;
+    return AppNotification(
+      id: d.id,
+      title: (m['title'] ?? '') as String,
+      body: (m['body'] ?? '') as String,
+      category: (m['category'] ?? 'orders') as String,
+      read: (m['read'] ?? false) == true,
+      createdAt: _dt(m['createdAt']),
+      data: rawData.map((k, v) => MapEntry('$k', '$v')),
+    );
+  }
 }

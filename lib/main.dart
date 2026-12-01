@@ -3,6 +3,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'core/app_nav.dart';
 import 'core/theme.dart';
 import 'core/widgets.dart';
 import 'firebase_options.dart';
@@ -14,14 +15,14 @@ import 'screens/farmer/farmer_shell.dart';
 import 'screens/offline_page.dart';
 import 'services/auth_service.dart';
 import 'services/db.dart';
+import 'services/notification_service.dart';
 import 'services/session.dart';
 import 'state/cart_state.dart';
-
-final navigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  await NotificationService.instance.init();
   runApp(const HarvestaApp());
 }
 
@@ -53,8 +54,9 @@ class AuthGate extends StatelessWidget {
   Widget build(BuildContext context) => StreamBuilder<User?>(
     stream: FirebaseAuth.instance.authStateChanges(),
     builder: (context, snapshot) {
-      if (snapshot.connectionState == ConnectionState.waiting)
+      if (snapshot.connectionState == ConnectionState.waiting) {
         return const _Splash();
+      }
       final user = snapshot.data;
       if (user == null) {
         Session.user = null;

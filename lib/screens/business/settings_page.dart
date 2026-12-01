@@ -13,7 +13,7 @@ class BusinessSettings extends StatefulWidget {
 }
 
 class _BusinessSettingsState extends State<BusinessSettings> {
-  late Map<String, dynamic> _p = {...defaultPrefs, ...widget.user.prefs};
+  late final Map<String, dynamic> _p = {...defaultPrefs, ...widget.user.prefs};
   bool _saving = false;
 
   Future<void> _save() async {

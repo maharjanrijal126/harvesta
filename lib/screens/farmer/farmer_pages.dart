@@ -4,6 +4,7 @@ import '../../core/theme.dart';
 import '../../core/utils.dart';
 import '../../core/widgets.dart';
 import '../../models/models.dart';
+import '../../services/api_client.dart';
 import '../../services/db.dart';
 import '../../services/session.dart';
 
@@ -668,11 +669,12 @@ class CollectionDetailsPage extends StatelessWidget {
   Widget build(BuildContext context) => Live<HOrder?>(
     create: () => Db.watchOrder(orderId),
     builder: (context, o) {
-      if (o == null)
+      if (o == null) {
         return const SubPage(
           title: 'Collection Details',
           children: [EmptyState('This order no longer exists.')],
         );
+      }
       final u = Session.user;
       final next = o.status == 'confirmed'
           ? 'collected'
@@ -904,12 +906,19 @@ class EarningsTab extends StatelessWidget {
                 done.isEmpty
                     ? null
                     : () async {
-                        await Db.requestPayout(user.uid, gross - fee);
-                        if (context.mounted)
+                        await ApiClient.instance.postJson(
+                          '/payouts/request',
+                          body: {
+                            'farmerId': user.uid,
+                            'amount': gross - fee,
+                          },
+                        );
+                        if (context.mounted) {
                           snack(
                             context,
                             'Payout request sent to Harvesta staff.',
                           );
+                        }
                       },
               ),
               const SectionHeader('Completed order records'),
@@ -1105,11 +1114,12 @@ class FarmerProfilePage extends StatelessWidget {
         ],
       ),
     );
-    if (ok == true)
+    if (ok == true) {
       await Db.updateUser(u.uid, {
         'location': loc.text.trim(),
         'farmInfo': info.text.trim(),
       });
+    }
     loc.dispose();
     info.dispose();
   }

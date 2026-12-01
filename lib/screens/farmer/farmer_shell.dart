@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../../models/models.dart';
+import '../notifications_page.dart';
 import 'farmer_pages.dart';
 
 class FarmerShell extends StatefulWidget {
@@ -30,6 +31,7 @@ class _FarmerShellState extends State<FarmerShell> {
         title: const HLogo(),
         centerTitle: false,
         actions: [
+          NotificationBell(uid: u.uid),
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: GestureDetector(

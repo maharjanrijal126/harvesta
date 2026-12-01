@@ -6,7 +6,9 @@ import 'package:provider/provider.dart';
 import '../../core/theme.dart';
 import '../../core/utils.dart';
 import '../../core/widgets.dart';
+import '../../core/esewa_payment_sheet.dart';
 import '../../models/models.dart';
+import '../../services/api_client.dart';
 import '../../services/db.dart';
 import '../../services/session.dart';
 import '../../state/cart_state.dart';
@@ -271,6 +273,7 @@ class CheckoutPage extends StatefulWidget {
 
 class _CheckoutPageState extends State<CheckoutPage> {
   bool _placing = false;
+  String _paymentMethod = 'cod'; // 'cod' | 'esewa'
 
   Future<void> _place() async {
     final cart = context.read<CartState>();
@@ -307,7 +310,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
         payment: 'Cash on delivery',
         recurring: cart.repeat,
       );
-      await Db.placeOrder(order);
+      final orderId = await Db.placeOrder(order);
       if (cart.repeat) {
         await Db.addSchedule(
           Schedule(
@@ -333,17 +336,63 @@ class _CheckoutPageState extends State<CheckoutPage> {
         );
       }
       cart.clear();
+
+      // --- eSewa Intent digital payment (pops out payment sheet) ---
+      if (_paymentMethod == 'esewa' && orderId.isNotEmpty) {
+        try {
+          final result = await ApiClient.instance.postJson(
+            '/payments/initiate',
+            body: {'orderId': orderId, 'provider': 'esewa'},
+          );
+          if (result['status'] == 'booked' && result['deeplink'] != null) {
+            final deeplink = result['deeplink'] as String;
+            final bookingId = result['bookingId'] as String? ?? '';
+            final amount = cart.total;
+
+            if (!mounted) return;
+            final res = await showEsewaPaymentSheet(
+              context: context,
+              orderId: orderId,
+              bookingId: bookingId,
+              deeplink: deeplink,
+              amount: amount,
+            );
+
+            if (res == null || res.status == 'cancelled') {
+              // User closed the sheet without completing; still show confirmation (COD fallback).
+            } else if (res.status == 'paid') {
+              // Order marked paid by server callback; stream updates live.
+            } else {
+              // Failed payment; treat as unpaid.
+            }
+          } else {
+            if (mounted)
+              snack(
+                context,
+                'eSewa could not start (server may not be running). Order placed as cash on delivery.',
+              );
+          }
+        } catch (e) {
+          if (mounted)
+            snack(
+              context,
+              'eSewa payment unavailable: $e',
+            );
+        }
+      }
+
       if (!mounted) return;
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(builder: (_) => OrderConfirmationPage(order: order)),
         (r) => r.isFirst,
       );
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         snack(
           context,
           'Could not place the order. Check your connection and try again.',
         );
+      }
     } finally {
       if (mounted) setState(() => _placing = false);
     }
@@ -407,20 +456,39 @@ class _CheckoutPageState extends State<CheckoutPage> {
             ],
           ),
         ),
-        const HCard(
+        HCard(
           accent: HColors.forest,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text('Payment', style: TextStyle(fontWeight: FontWeight.w800)),
-              Text(
-                'Cash on delivery (selected)',
-                style: TextStyle(color: HColors.muted, fontSize: 12),
+              const SizedBox(height: 8),
+              ListTile(
+                leading: Radio<String>(
+                  value: 'cod',
+                  groupValue: _paymentMethod,
+                  onChanged: (v) => setState(() => _paymentMethod = v!),
+                ),
+                title: const Text('Cash on delivery'),
+                subtitle: const Text('Pay when your order is delivered.'),
               ),
-              Text(
-                'Digital payment (coming soon)',
-                style: TextStyle(color: HColors.muted, fontSize: 12),
+              ListTile(
+                leading: Radio<String>(
+                  value: 'esewa',
+                  groupValue: _paymentMethod,
+                  onChanged: (v) => setState(() => _paymentMethod = v!),
+                ),
+                title: const Text('eSewa'),
+                subtitle: const Text('Pay securely via eSewa digital wallet.'),
               ),
+              if (_paymentMethod == 'esewa')
+                Padding(
+                  padding: const EdgeInsets.only(left: 16, bottom: 8),
+                  child: Text(
+                    'You will be redirected to eSewa to complete payment.',
+                    style: TextStyle(color: HColors.muted, fontSize: 12),
+                  ),
+                ),
             ],
           ),
         ),
@@ -806,7 +874,7 @@ class _EditSchedulePageState extends State<EditSchedulePage> {
   @override
   Widget build(BuildContext context) => SubPage(
     title: 'Edit Recurring Schedule',
-    subtitle: '${s.supplierName}',
+    subtitle: s.supplierName,
     bottom: Row(
       children: [
         Expanded(

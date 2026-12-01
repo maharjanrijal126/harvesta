@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../core/utils.dart';
 import '../models/models.dart';
 import '../models/sample_data.dart';
+import 'api_client.dart';
 
 /// All Firestore access in one place. Queries use a single `where` and sort on the device,
 /// so no composite indexes are needed.
@@ -75,7 +78,11 @@ class Db {
     return l;
   }
 
-  static Future<void> placeOrder(HOrder o) => _c('orders').add(o.toMap());
+  static Future<String> placeOrder(HOrder o) async {
+    final ref = await _c('orders').add(o.toMap());
+    unawaited(_notifyOrder(ref.id, 'pending'));
+    return ref.id;
+  }
   static Stream<List<HOrder>> watchBusinessOrders(String uid) =>
       _c('orders').where('businessId', isEqualTo: uid).snapshots().map(_orders);
   static Stream<List<HOrder>> watchSupplierOrders(String uid) =>
@@ -87,8 +94,23 @@ class Db {
           .doc(id)
           .snapshots()
           .map((d) => d.exists ? HOrder.fromMap(d.id, d.data()!) : null);
-  static Future<void> setOrderStatus(String id, String status) =>
-      _c('orders').doc(id).update({'status': status});
+  static Future<void> setOrderStatus(String id, String status) async {
+    await _c('orders').doc(id).update({'status': status});
+    await _notifyOrder(id, status);
+  }
+
+  /// Best-effort server-side fan-out so the counterparty gets a push/in-app
+  /// alert for an order status change. Never blocks or throws.
+  static Future<void> _notifyOrder(String orderId, String status) async {
+    try {
+      await ApiClient.instance.postJson(
+        '/notifications/order-status',
+        body: {'orderId': orderId, 'status': status},
+      );
+    } catch (_) {
+      // Notification delivery is best-effort.
+    }
+  }
 
   // ---------- recurring schedules ----------
   static Stream<List<Schedule>> watchSchedules(String uid) =>
@@ -144,4 +166,27 @@ class Db {
         'status': 'requested',
         'createdAt': FieldValue.serverTimestamp(),
       });
+
+  // ---------- notifications ----------
+  static CollectionReference<Map<String, dynamic>> _notifications(String uid) =>
+      _c('notifications').doc(uid).collection('items');
+
+  /// In-app notification history, newest first.
+  static Stream<List<AppNotification>> watchNotifications(String uid) => _notifications(
+    uid,
+  ).orderBy('createdAt', descending: true).snapshots().map(
+    (s) => s.docs.map(AppNotification.fromDoc).toList(),
+  );
+
+  static Future<void> markNotificationRead(String uid, String id) =>
+      _notifications(uid).doc(id).update({'read': true});
+
+  static Future<void> markAllNotificationsRead(String uid) async {
+    final unread = await _notifications(uid).where('read', isEqualTo: false).get();
+    final batch = _f.batch();
+    for (final d in unread.docs) {
+      batch.update(d.reference, {'read': true});
+    }
+    await batch.commit();
+  }
 }

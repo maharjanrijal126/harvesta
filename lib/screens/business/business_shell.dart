@@ -9,6 +9,7 @@ import '../../models/models.dart';
 import '../../models/sample_data.dart';
 import '../../services/db.dart';
 import '../../state/cart_state.dart';
+import '../notifications_page.dart';
 import 'catalogue_pages.dart';
 import 'order_pages.dart';
 import 'settings_page.dart';
@@ -37,7 +38,10 @@ class _BusinessShellState extends State<BusinessShell> {
       appBar: AppBar(
         title: const HLogo(),
         centerTitle: false,
-        actions: const [CartButton()],
+        actions: [
+          NotificationBell(uid: widget.user.uid),
+          const CartButton(),
+        ],
       ),
       body: IndexedStack(index: _i, children: pages),
       bottomNavigationBar: NavigationBar(

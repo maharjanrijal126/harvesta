@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../models/models.dart';
+import './push_tokens.dart';
 
 class AuthException implements Exception {
   AuthException(this.message);
@@ -83,6 +84,8 @@ class AuthService {
             : 'This account is registered under a different role. Go back and choose the right one.',
       );
     }
+    // Register FCM push token for server-driven notifications (best effort).
+    PushTokens.instance.register();
   }
 
   static Future<void> registerBusiness({
