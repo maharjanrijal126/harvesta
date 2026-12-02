@@ -2,13 +2,13 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { requireAuth, requireRole, AuthedRequest } from '../auth';
 import { setUserVerification } from '../services/firestore';
-import { notifyUser } from '../services/notification_service';
+import { notifyUserInBackground } from '../services/notification_service';
 
 const router = Router();
 
 const verifySchema = z.object({
   uid: z.string().min(1),
-  status: z.enum(['verified', 'rejected']),
+  status: z.enum(['pending', 'verified', 'rejected']),
 });
 
 router.post(
@@ -24,15 +24,21 @@ router.post(
     const { uid, status } = parse.data;
 
     await setUserVerification(uid, status);
-    await notifyUser(uid, {
-      title: status == 'verified' ? 'You are verified' : 'Verification update',
-      body: status == 'verified'
+    res.json({ ok: true, uid, verificationStatus: status });
+    notifyUserInBackground(uid, {
+      title: status === 'verified'
+        ? 'You are verified'
+        : status === 'rejected'
+          ? 'Verification update'
+          : 'Verification pending',
+      body: status === 'verified'
         ? 'Your farmer account has been verified. You can now trade on Harvesta.'
-        : 'Your verification submission was reviewed. Please check your profile.',
+        : status === 'rejected'
+          ? 'Your verification submission was reviewed. Please check your profile.'
+          : 'Your farmer account needs another verification review.',
       data: { type: 'verification', status },
       category: 'verification',
     });
-    res.json({ ok: true, uid, verificationStatus: status });
   },
 );
 

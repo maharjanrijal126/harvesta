@@ -28,6 +28,7 @@ const ESEWA_CANCEL_URL =
   'https://rc-checkout.esewa.com.np/api/client/intent/payment/cancel';
 
 const PRODUCT_CODE = 'INTENT';
+const REQUEST_TIMEOUT_MS = 15_000;
 
 function generateSignature(
   accessKey: string,
@@ -98,6 +99,7 @@ export async function bookEsewaPayment({
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
 
   if (!resp.ok) {
@@ -152,6 +154,7 @@ export async function checkEsewaStatus({
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
 
   if (!resp.ok) {

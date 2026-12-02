@@ -2,6 +2,7 @@ import 'package:intl/intl.dart';
 
 const deliveryFee = 250.0;
 const serviceFee = 120.0;
+const minimumOrderKg = 20.0;
 const platformFeeRate = 0.03;
 const deliveryWindows = ['6–8 AM', '7–9 AM', '9–11 AM', '2–4 PM'];
 const weekdayShort = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];

@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { requireAuth, AuthedRequest } from '../auth';
-import { createPayoutRequest } from '../services/firestore';
-import { notifyAdmins } from '../services/notification_service';
+import { createPayoutRequest, PayoutConflict } from '../services/firestore';
+import { notifyAdminsInBackground } from '../services/notification_service';
 
 const router = Router();
 
@@ -29,15 +29,27 @@ router.post('/request', requireAuth, async (req: AuthedRequest, res) => {
   }
 
   const { farmerId, amount } = parse.data;
-  const payoutRequestId = await createPayoutRequest(farmerId ?? uid, amount);
-  await notifyAdmins({
-    title: 'New payout request',
-    body: `A farmer requested a payout of NPR ${amount.toFixed(2)}.`,
-    data: { type: 'payout', payoutRequestId, farmerId: farmerId ?? uid },
-    category: 'admin',
-  });
-
-  res.json({ ok: true, payoutRequestId, amount, status: 'requested' });
+  if (farmerId && farmerId !== uid) {
+    res.status(403).json({ error: 'cannot request payout for another farmer' });
+    return;
+  }
+  try {
+    const payoutRequestId = await createPayoutRequest(uid, amount);
+    res.json({ ok: true, payoutRequestId, amount, status: 'requested' });
+    notifyAdminsInBackground({
+      title: 'New payout request',
+      body: `A farmer requested a payout of NPR ${amount.toFixed(2)}.`,
+      data: { type: 'payout', payoutRequestId, farmerId: uid },
+      category: 'admin',
+    });
+  } catch (error) {
+    if (error instanceof PayoutConflict) {
+      res.status(409).json({ error: error.message });
+      return;
+    }
+    console.error('Could not create payout request:', error);
+    res.status(500).json({ error: 'could not create payout request' });
+  }
 });
 
 export default router;

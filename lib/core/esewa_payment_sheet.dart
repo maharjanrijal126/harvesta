@@ -23,6 +23,7 @@ Future<EsewaPaymentResult?> showEsewaPaymentSheet({
   return showModalBottomSheet<EsewaPaymentResult>(
     context: context,
     isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: Colors.transparent,
     builder: (c) => _EsewaPaymentSheet(
       orderId: orderId,
@@ -55,11 +56,33 @@ class _EsewaPaymentSheet extends StatefulWidget {
   State<_EsewaPaymentSheet> createState() => _EsewaPaymentSheetState();
 }
 
-class _EsewaPaymentSheetState extends State<_EsewaPaymentSheet> {
+class _EsewaPaymentSheetState extends State<_EsewaPaymentSheet>
+    with WidgetsBindingObserver {
   bool _checking = false;
   bool _launching = false;
+  bool _checkWhenResumed = false;
   String? _status;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _checkWhenResumed && !_checking) {
+      _checkWhenResumed = false;
+      _checkStatus();
+    }
+  }
 
   Future<void> _openEsewaApp() async {
     setState(() {
@@ -73,15 +96,20 @@ class _EsewaPaymentSheetState extends State<_EsewaPaymentSheet> {
         Uri.parse(widget.deeplink),
         mode: LaunchMode.externalApplication,
       );
+      if (opened) _checkWhenResumed = true;
       if (!opened) {
         final storeUrl = Platform.isAndroid
-            ? Uri.parse('https://play.google.com/store/apps/details?id=com.f1soft.esewa')
+            ? Uri.parse(
+                'https://play.google.com/store/apps/details?id=com.f1soft.esewa',
+              )
             : Uri.parse('https://apps.apple.com/app/esewa/id1518350078');
         final storeOpened = await launchUrl(
           storeUrl,
           mode: LaunchMode.externalApplication,
         );
-        if (!storeOpened) throw StateError('Could not open the eSewa link or app store.');
+        if (!storeOpened) {
+          throw StateError('Could not open the eSewa link or app store.');
+        }
       }
     } catch (e) {
       if (mounted) setState(() => _error = 'Could not open eSewa: $e');
@@ -101,14 +129,17 @@ class _EsewaPaymentSheetState extends State<_EsewaPaymentSheet> {
         body: {'orderId': widget.orderId},
       );
       final status = result['status'] as String? ?? '';
+      if (!mounted) return;
       setState(() => _status = status);
       if (status == 'SUCCESS') {
         if (mounted) Navigator.pop(context, const EsewaPaymentResult.paid());
-      } else if (status == 'FAILED' || status == 'CANCELED' || status == 'REVERTED') {
+      } else if (status == 'FAILED' ||
+          status == 'CANCELED' ||
+          status == 'REVERTED') {
         if (mounted) Navigator.pop(context, const EsewaPaymentResult.failed());
       }
     } catch (e) {
-      setState(() => _error = e.toString());
+      if (mounted) setState(() => _error = e.toString());
     } finally {
       if (mounted) setState(() => _checking = false);
     }
@@ -118,122 +149,125 @@ class _EsewaPaymentSheetState extends State<_EsewaPaymentSheet> {
   Widget build(BuildContext context) {
     return DraggableScrollableSheet(
       expand: false,
-      initialChildSize: 0.55,
-      maxChildSize: 0.85,
-      minChildSize: 0.4,
+      initialChildSize: 0.84,
+      maxChildSize: 0.98,
+      minChildSize: 0.45,
       builder: (_, controller) => Container(
         decoration: const BoxDecoration(
           color: Colors.white,
-          borderRadius: BorderRadius.only(
-            topLeft: Radius.circular(20),
-            topRight: Radius.circular(20),
-          ),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
         ),
-        child: Column(
-          children: [
-            const SizedBox(height: 12),
-            Container(
-              width: 36,
-              height: 4,
-              decoration: BoxDecoration(
-                color: HColors.muted.withValues(alpha: 0.3),
-                borderRadius: BorderRadius.circular(2),
+        child: SafeArea(
+          top: false,
+          child: ListView(
+            controller: controller,
+            padding: EdgeInsets.fromLTRB(
+              16,
+              12,
+              16,
+              20 + MediaQuery.viewInsetsOf(context).bottom,
+            ),
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: HColors.muted.withValues(alpha: 0.3),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
               ),
-            ),
-            const SizedBox(height: 16),
-            const HLogo(size: 40),
-            const SizedBox(height: 12),
-            const Text(
-              'Pay with eSewa',
-              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Complete your payment in the eSewa app',
-              style: TextStyle(color: HColors.muted, fontSize: 13),
-            ),
-            const SizedBox(height: 18),
-            Expanded(
-              child: ListView(
-                controller: controller,
-                children: [
-                  HCard(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Order',
-                          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-                        ),
-                        const SizedBox(height: 6),
-                        KV('Order ID', widget.orderId),
-                        KV('Booking ID', widget.bookingId),
-                        KV('Amount', npr(widget.amount), bold: true),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  PrimaryButton(
-                    'Open eSewa App',
-                    _openEsewaApp,
-                    loading: _launching,
-                  ),
-                  const SizedBox(height: 12),
-                  if (_error != null)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      child: Text(
-                        _error!,
-                        style: const TextStyle(color: Colors.red, fontSize: 12),
-                      ),
-                    ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      const Expanded(child: SizedBox()),
-                      TextButton(
-                        onPressed: _checking ? null : _checkStatus,
-                        child: _checking
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Text('Check payment status'),
-                      ),
-                      const SizedBox(width: 16),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  if (_status != null)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: StatusChip(
-                          _status == 'SUCCESS'
-                              ? 'Paid'
-                              : (_status == 'FAILED' || _status == 'CANCELED' || _status == 'REVERTED'
-                                  ? 'Not paid'
-                                  : _status ?? ''),
-                        color: _status == 'SUCCESS' ? Colors.green : HColors.muted,
-                        bg: _status == 'SUCCESS' ? HColors.mint : const Color(0xFFEFEBDA),
-                      ),
-                    ),
-                  const SizedBox(height: 24),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextButton(
-                          onPressed: _checking ? null : () => Navigator.pop(context, const EsewaPaymentResult.cancelled()),
-                          child: const Text('Close'),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 24),
-                ],
+              const SizedBox(height: 16),
+              const Center(child: HLogo(size: 40)),
+              const SizedBox(height: 12),
+              const Text(
+                'Pay with eSewa',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
               ),
-            ),
-          ],
+              const SizedBox(height: 8),
+              Text(
+                'Complete your payment in the eSewa app',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: HColors.muted, fontSize: 13),
+              ),
+              const SizedBox(height: 18),
+              HCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Order',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    KV('Order ID', widget.orderId),
+                    KV('Booking ID', widget.bookingId),
+                    KV('Amount', npr(widget.amount), bold: true),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              PrimaryButton(
+                'Open eSewa App',
+                _openEsewaApp,
+                loading: _launching,
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _error!,
+                  style: const TextStyle(color: Colors.red, fontSize: 12),
+                ),
+              ],
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: _checking ? null : _checkStatus,
+                  child: _checking
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('Check payment status'),
+                ),
+              ),
+              if (_status != null) ...[
+                const SizedBox(height: 4),
+                Center(
+                  child: StatusChip(
+                    _status == 'SUCCESS'
+                        ? 'Paid'
+                        : (_status == 'FAILED' ||
+                                  _status == 'CANCELED' ||
+                                  _status == 'REVERTED'
+                              ? 'Not paid'
+                              : _status!),
+                    color: _status == 'SUCCESS' ? Colors.green : HColors.muted,
+                    bg: _status == 'SUCCESS'
+                        ? HColors.mint
+                        : const Color(0xFFEFEBDA),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              TextButton(
+                onPressed: _checking
+                    ? null
+                    : () => Navigator.pop(
+                        context,
+                        const EsewaPaymentResult.cancelled(),
+                      ),
+                child: const Text('Close'),
+              ),
+            ],
+          ),
         ),
       ),
     );

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -132,8 +134,59 @@ class AdminVerification extends StatelessWidget {
   const AdminVerification({super.key});
 
   Future<void> _decide(BuildContext context, AppUser f, String status) async {
-    await ApiClient.instance.postJson('/admin/verify', body: {'uid': f.uid, 'status': status});
-    if (context.mounted) snack(context, '${f.farmName} marked as $status.');
+    var notificationHandledByApi = false;
+    try {
+      try {
+        await Db.setVerification(f.uid, status);
+      } catch (firestoreError) {
+        try {
+          await ApiClient.instance.postJson(
+            '/admin/verify',
+            body: {'uid': f.uid, 'status': status},
+          );
+          notificationHandledByApi = true;
+        } catch (apiError) {
+          throw StateError(
+            'Firestore update failed ($firestoreError); API update failed ($apiError)',
+          );
+        }
+      }
+      if (context.mounted) snack(context, '${f.farmName} marked as $status.');
+      if (!notificationHandledByApi) {
+        unawaited(_notifyVerificationDecision(f, status));
+      }
+    } catch (error) {
+      if (context.mounted) {
+        snack(context, 'Could not update farmer verification: $error');
+      }
+    }
+  }
+
+  Future<void> _notifyVerificationDecision(
+    AppUser farmer,
+    String status,
+  ) async {
+    try {
+      await ApiClient.instance.postJson(
+        '/notifications/send',
+        body: {
+          'uid': farmer.uid,
+          'title': status == 'verified'
+              ? 'You are verified'
+              : status == 'rejected'
+              ? 'Verification update'
+              : 'Verification pending',
+          'body': status == 'verified'
+              ? 'Your farmer account has been verified. You can now trade on Harvesta.'
+              : status == 'rejected'
+              ? 'Your verification submission was reviewed. Please check your profile.'
+              : 'Your farmer account needs another verification review.',
+          'data': {'type': 'verification', 'status': status},
+        },
+      );
+    } catch (error) {
+      debugPrint('Could not send farmer verification notification: $error');
+    }
   }
 
   @override

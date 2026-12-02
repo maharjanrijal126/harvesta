@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../core/theme.dart';
 import '../../core/utils.dart';
 import '../../core/widgets.dart';
+import '../../core/rating_widgets.dart';
 import '../../core/esewa_payment_sheet.dart';
 import '../../models/models.dart';
 import '../../services/api_client.dart';
@@ -24,7 +25,7 @@ class CartPage extends StatelessWidget {
       subtitle: 'Review quantities and delivery details.',
       bottom: PrimaryButton(
         'Continue to schedule',
-        cart.isEmpty
+        cart.isEmpty || cart.invalidQuantityIds.isNotEmpty
             ? null
             : () => Navigator.of(
                 context,
@@ -39,6 +40,14 @@ class CartPage extends StatelessWidget {
         for (var i = 0; i < cart.lines.length; i++)
           HCard(
             accent: HColors.forest,
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => SupplierOrderProfilePage(
+                  supplierId: cart.supplierId,
+                  supplierName: cart.supplierName,
+                ),
+              ),
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -46,7 +55,7 @@ class CartPage extends StatelessWidget {
                   children: [
                     Expanded(
                       child: Text(
-                        '${cart.lines[i].product.name} • ${cart.lines[i].qty.round()} kg',
+                        '${cart.lines[i].product.name} • ${kgText(cart.lines[i].qty)}',
                         style: const TextStyle(fontWeight: FontWeight.w800),
                       ),
                     ),
@@ -64,12 +73,23 @@ class CartPage extends StatelessWidget {
                 const SizedBox(height: 8),
                 QtyStepper(
                   value: cart.lines[i].qty,
+                  min: minimumOrderKg,
                   max: cart.lines[i].product.qtyKg > 0
                       ? cart.lines[i].product.qtyKg
                       : null,
                   onChanged: (v) => cart.setQty(i, v),
+                  onValidityChanged: (valid) =>
+                      cart.setQuantityValidity(cart.lines[i].product.id, valid),
                 ),
               ],
+            ),
+          ),
+        if (!cart.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: OutlineBtn(
+              'Continue shopping',
+              () => Navigator.of(context).pop(),
             ),
           ),
         if (!cart.isEmpty) ...[
@@ -119,9 +139,9 @@ class SchedulePage extends StatelessWidget {
       subtitle: 'Choose when to receive this order, or repeat it weekly.',
       bottom: PrimaryButton(
         'Continue to checkout',
-        () =>
-            Navigator.of(context)
-                .push(MaterialPageRoute(builder: (_) => const CheckoutPage())),
+        () => Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => const CheckoutPage())),
       ),
       children: [
         HCard(
@@ -164,8 +184,9 @@ class SchedulePage extends StatelessWidget {
                           context: context,
                           initialDate: cart.deliveryDate,
                           firstDate: dayOnly(DateTime.now()),
-                          lastDate: dayOnly(DateTime.now())
-                              .add(const Duration(days: 120)),
+                          lastDate: dayOnly(
+                            DateTime.now(),
+                          ).add(const Duration(days: 120)),
                         );
                         if (d != null) cart.update(date: d);
                       },
@@ -279,13 +300,23 @@ class _CheckoutPageState extends State<CheckoutPage> {
     final cart = context.read<CartState>();
     final user = Session.user;
     if (user == null || cart.isEmpty) return;
+    if (cart.invalidQuantityIds.isNotEmpty ||
+        cart.lines.any(
+          (line) => line.qty < minimumOrderKg || line.qty > line.product.qtyKg,
+        )) {
+      snack(
+        context,
+        'Check each quantity against the farmer’s minimum and available stock.',
+      );
+      return;
+    }
     if (cart.repeat && cart.repeatDays.isEmpty) {
       snack(context, 'Pick at least one weekday for the recurring order.');
       return;
     }
     setState(() => _placing = true);
     try {
-      final order = HOrder(
+      var order = HOrder(
         number: 'HV-${1000 + Random().nextInt(9000)}',
         businessId: user.uid,
         businessName: user.displayName,
@@ -307,10 +338,25 @@ class _CheckoutPageState extends State<CheckoutPage> {
         deliveryDate: cart.deliveryDate,
         window: cart.window,
         address: user.address.isNotEmpty ? user.address : user.city,
-        payment: 'Cash on delivery',
+        payment: _paymentMethod == 'esewa' ? 'eSewa' : 'Cash on delivery',
+        paymentStatus: _paymentMethod == 'esewa' ? 'unpaid' : 'due',
         recurring: cart.repeat,
       );
-      final orderId = await Db.placeOrder(order);
+      final placed = await Db.placeOrder(order);
+      final orderId = placed['orderId'] as String;
+      final placedItems = (placed['items'] as List)
+          .map(
+            (item) => OrderItem.fromMap(Map<String, dynamic>.from(item as Map)),
+          )
+          .toList();
+      order = order.copyWith(
+        id: orderId,
+        supplierName: placed['supplierName'] as String? ?? order.supplierName,
+        items: placedItems,
+        subtotal: toD(placed['subtotal']),
+        fees: toD(placed['fees']),
+        total: toD(placed['total']),
+      );
       if (cart.repeat) {
         await Db.addSchedule(
           Schedule(
@@ -337,50 +383,6 @@ class _CheckoutPageState extends State<CheckoutPage> {
       }
       cart.clear();
 
-      // --- eSewa Intent digital payment (pops out payment sheet) ---
-      if (_paymentMethod == 'esewa' && orderId.isNotEmpty) {
-        try {
-          final result = await ApiClient.instance.postJson(
-            '/payments/initiate',
-            body: {'orderId': orderId, 'provider': 'esewa'},
-          );
-          if (result['status'] == 'booked' && result['deeplink'] != null) {
-            final deeplink = result['deeplink'] as String;
-            final bookingId = result['bookingId'] as String? ?? '';
-            final amount = cart.total;
-
-            if (!mounted) return;
-            final res = await showEsewaPaymentSheet(
-              context: context,
-              orderId: orderId,
-              bookingId: bookingId,
-              deeplink: deeplink,
-              amount: amount,
-            );
-
-            if (res == null || res.status == 'cancelled') {
-              // User closed the sheet without completing; still show confirmation (COD fallback).
-            } else if (res.status == 'paid') {
-              // Order marked paid by server callback; stream updates live.
-            } else {
-              // Failed payment; treat as unpaid.
-            }
-          } else {
-            if (mounted)
-              snack(
-                context,
-                'eSewa could not start (server may not be running). Order placed as cash on delivery.',
-              );
-          }
-        } catch (e) {
-          if (mounted)
-            snack(
-              context,
-              'eSewa payment unavailable: $e',
-            );
-        }
-      }
-
       if (!mounted) return;
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(builder: (_) => OrderConfirmationPage(order: order)),
@@ -388,10 +390,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
       );
     } catch (e) {
       if (mounted) {
-        snack(
-          context,
-          'Could not place the order. Check your connection and try again.',
-        );
+        snack(context, 'Could not place the order: $e');
       }
     } finally {
       if (mounted) setState(() => _placing = false);
@@ -406,7 +405,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
       title: 'Checkout',
       subtitle: 'Confirm your order and payment details.',
       bottom: PrimaryButton(
-        'Place order • ${npr(cart.total)}',
+        'Place order',
         _place,
         loading: _placing,
       ),
@@ -423,7 +422,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
               const SizedBox(height: 4),
               for (final l in cart.lines)
                 KV(
-                  '${l.product.name} ${l.qty.round()} kg × ${npr(l.product.price)}',
+                  '${l.product.name} ${kgText(l.qty)} × ${npr(l.product.price)}',
                   npr(l.total),
                 ),
               KV('Delivery + service', npr(cart.fees)),
@@ -461,34 +460,25 @@ class _CheckoutPageState extends State<CheckoutPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Payment', style: TextStyle(fontWeight: FontWeight.w800)),
+              const Text(
+                'Payment method',
+                style: TextStyle(fontWeight: FontWeight.w800),
+              ),
               const SizedBox(height: 8),
-              ListTile(
-                leading: Radio<String>(
-                  value: 'cod',
-                  groupValue: _paymentMethod,
-                  onChanged: (v) => setState(() => _paymentMethod = v!),
-                ),
-                title: const Text('Cash on delivery'),
-                subtitle: const Text('Pay when your order is delivered.'),
+              _PaymentChoice(
+                value: 'cod',
+                groupValue: _paymentMethod,
+                title: 'Cash',
+                subtitle: 'Confirm payment after the farmer accepts.',
+                onChanged: (value) => setState(() => _paymentMethod = value),
               ),
-              ListTile(
-                leading: Radio<String>(
-                  value: 'esewa',
-                  groupValue: _paymentMethod,
-                  onChanged: (v) => setState(() => _paymentMethod = v!),
-                ),
-                title: const Text('eSewa'),
-                subtitle: const Text('Pay securely via eSewa digital wallet.'),
+              _PaymentChoice(
+                value: 'esewa',
+                groupValue: _paymentMethod,
+                title: 'eSewa',
+                subtitle: 'Pay from your active order after acceptance.',
+                onChanged: (value) => setState(() => _paymentMethod = value),
               ),
-              if (_paymentMethod == 'esewa')
-                Padding(
-                  padding: const EdgeInsets.only(left: 16, bottom: 8),
-                  child: Text(
-                    'You will be redirected to eSewa to complete payment.',
-                    style: TextStyle(color: HColors.muted, fontSize: 12),
-                  ),
-                ),
             ],
           ),
         ),
@@ -511,6 +501,14 @@ class _CheckoutPageState extends State<CheckoutPage> {
           ),
         HCard(
           accent: HColors.forest,
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => SupplierOrderProfilePage(
+                supplierId: cart.supplierId,
+                supplierName: cart.supplierName,
+              ),
+            ),
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -521,6 +519,17 @@ class _CheckoutPageState extends State<CheckoutPage> {
               Text(
                 cart.supplierName,
                 style: const TextStyle(color: HColors.muted, fontSize: 12),
+              ),
+              Live<AppUser?>(
+                create: () => Db.watchUser(cart.supplierId),
+                builder: (context, farmer) => RatingSummary(
+                  average: farmer?.ratingAverage ?? 0,
+                  count: farmer?.ratingCount ?? 0,
+                ),
+              ),
+              const Text(
+                'Tap to view the farm profile and available produce',
+                style: TextStyle(color: HColors.forest, fontSize: 11),
               ),
             ],
           ),
@@ -537,13 +546,65 @@ class _CheckoutPageState extends State<CheckoutPage> {
   }
 }
 
+class _PaymentChoice extends StatelessWidget {
+  const _PaymentChoice({
+    required this.value,
+    required this.groupValue,
+    required this.title,
+    required this.subtitle,
+    required this.onChanged,
+  });
+
+  final String value, groupValue, title, subtitle;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) => InkWell(
+    onTap: () => onChanged(value),
+    borderRadius: BorderRadius.circular(10),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          RadioGroup<String>(
+            groupValue: groupValue,
+            onChanged: (selected) {
+              if (selected != null) onChanged(selected);
+            },
+            child: Radio<String>(
+              value: value,
+              visualDensity: VisualDensity.compact,
+            ),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                Text(
+                  subtitle,
+                  style: const TextStyle(color: HColors.muted, fontSize: 11.5),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 class OrderConfirmationPage extends StatelessWidget {
   const OrderConfirmationPage({super.key, required this.order});
   final HOrder order;
   @override
   Widget build(BuildContext context) => SubPage(
     title: 'Order Confirmation',
-    subtitle: 'Your order has been placed successfully.',
+    subtitle: 'Your request is waiting for the supplier.',
     bottom: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -567,11 +628,49 @@ class OrderConfirmationPage extends StatelessWidget {
               '${npr(order.total)} • ${dShort(order.deliveryDate)} • ${order.window}',
               style: const TextStyle(color: HColors.muted, fontSize: 12),
             ),
+            const SizedBox(height: 8),
+            KV('Payment method', order.payment),
+            KV(
+              'Payment status',
+              order.paymentStatus == 'paid'
+                  ? 'Paid'
+                  : order.paymentStatus == 'due'
+                  ? 'Due after farmer accepts'
+                  : order.paymentStatus == 'failed' ||
+                        order.paymentStatus == 'cancelled'
+                  ? 'Not paid'
+                  : 'Awaiting payment',
+            ),
+          ],
+        ),
+      ),
+      HCard(
+        accent: HColors.forest,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Order request sent',
+              style: TextStyle(fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Please wait for ${order.supplierName} to accept or reject your order. We’ll notify you when they respond.',
+              style: const TextStyle(color: HColors.muted, fontSize: 12),
+            ),
           ],
         ),
       ),
       HCard(
         accent: HColors.orange,
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => SupplierOrderProfilePage(
+              supplierId: order.supplierId,
+              supplierName: order.supplierName,
+            ),
+          ),
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -585,7 +684,7 @@ class OrderConfirmationPage extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             const Text(
-              'Waiting for the supplier to accept. Track it under Orders → Active.',
+              'If accepted, open this order under Orders → Active to complete payment.',
               style: TextStyle(color: HColors.muted, fontSize: 11.5),
             ),
           ],
@@ -680,12 +779,18 @@ class _OrderCard extends StatelessWidget {
         i.qtyKg,
       );
     }
-    Navigator.of(context)
-        .push(MaterialPageRoute(builder: (_) => const CartPage()));
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => const CartPage()));
   }
 
   @override
   Widget build(BuildContext context) => HCard(
+    onTap: () => Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => BusinessOrderDetailsPage(orderId: o.id),
+      ),
+    ),
     accent: o.status == 'delivered'
         ? HColors.forest
         : (o.isActive ? HColors.orange : HColors.muted),
@@ -709,7 +814,7 @@ class _OrderCard extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         for (final i in o.items)
-          KV('${i.name} ${i.qtyKg.round()} kg × ${npr(i.price)}', npr(i.total)),
+          KV('${i.name} ${kgText(i.qtyKg)} × ${npr(i.price)}', npr(i.total)),
         const Divider(height: 14),
         KV('Total', npr(o.total), bold: true),
         const SizedBox(height: 8),
@@ -721,12 +826,475 @@ class _OrderCard extends StatelessWidget {
               'The supplier has not accepted it yet.',
               yes: 'Cancel order',
             )) {
-              await Db.setOrderStatus(o.id, 'cancelled');
+              try {
+                await Db.setOrderStatus(o.id, 'cancelled');
+              } catch (error) {
+                if (context.mounted) {
+                  snack(context, 'Could not cancel the order: $error');
+                }
+              }
             }
           }, danger: true),
         if (!o.isActive) OutlineBtn('Repeat order', () => _repeat(context)),
       ],
     ),
+  );
+}
+
+class BusinessOrderDetailsPage extends StatelessWidget {
+  const BusinessOrderDetailsPage({super.key, required this.orderId});
+  final String orderId;
+
+  @override
+  Widget build(BuildContext context) => Live<HOrder?>(
+    create: () => Db.watchOrder(orderId),
+    builder: (context, order) {
+      if (order == null) {
+        return const SubPage(
+          title: 'Order details',
+          children: [EmptyState('This order no longer exists.')],
+        );
+      }
+      return _BusinessOrderDetails(order: order);
+    },
+  );
+}
+
+class _ReviewDraft {
+  const _ReviewDraft(this.rating, this.comment);
+  final int rating;
+  final String comment;
+}
+
+class _BusinessOrderDetails extends StatefulWidget {
+  const _BusinessOrderDetails({required this.order});
+  final HOrder order;
+
+  @override
+  State<_BusinessOrderDetails> createState() => _BusinessOrderDetailsState();
+}
+
+class _BusinessOrderDetailsState extends State<_BusinessOrderDetails> {
+  bool _paying = false;
+  bool _submittingReview = false;
+
+  Future<void> _reviewFarmer() async {
+    final order = widget.order;
+    if (order.status != 'delivered' || order.reviewRating != null) return;
+
+    final commentController = TextEditingController();
+    var rating = 5;
+    final draft = await showDialog<_ReviewDraft>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text('Review ${order.supplierName}'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Choose a star rating'),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    for (var star = 1; star <= 5; star++)
+                      IconButton(
+                        tooltip: '$star stars',
+                        onPressed: () => setDialogState(() => rating = star),
+                        icon: Icon(
+                          star <= rating ? Icons.star : Icons.star_border,
+                          color: HColors.orange,
+                        ),
+                      ),
+                  ],
+                ),
+                TextField(
+                  controller: commentController,
+                  maxLength: 1000,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    labelText: 'Comment (optional)',
+                    alignLabelWithHint: true,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(
+                dialogContext,
+                _ReviewDraft(rating, commentController.text.trim()),
+              ),
+              child: const Text('Submit review'),
+            ),
+          ],
+        ),
+      ),
+    );
+    commentController.dispose();
+    if (draft == null || !mounted) return;
+
+    setState(() => _submittingReview = true);
+    try {
+      await ApiClient.instance.postJson(
+        '/reviews',
+        body: {
+          'orderId': order.id,
+          'rating': draft.rating,
+          'comment': draft.comment,
+        },
+      );
+      if (mounted) snack(context, 'Your review was submitted.');
+    } catch (error) {
+      if (mounted) snack(context, 'Could not submit review: $error');
+    } finally {
+      if (mounted) setState(() => _submittingReview = false);
+    }
+  }
+
+  Future<void> _pay() async {
+    final order = widget.order;
+    if (order.status != 'confirmed' || order.paymentStatus == 'paid') return;
+
+    if (order.payment != 'eSewa') {
+      final confirmed = await confirm(
+        context,
+        'Confirm cash payment?',
+        'Mark order #${order.number} as paid?',
+        yes: 'Mark as paid',
+      );
+      if (!confirmed || !mounted) return;
+    }
+
+    setState(() => _paying = true);
+    try {
+      if (order.payment == 'eSewa') {
+        final booking = await ApiClient.instance.postJson(
+          '/payments/initiate',
+          body: {'orderId': order.id, 'provider': 'esewa'},
+        );
+        if (booking['status'] != 'booked' || booking['deeplink'] == null) {
+          throw StateError(
+            booking['message'] as String? ?? 'eSewa could not start.',
+          );
+        }
+        if (!mounted) return;
+        await showEsewaPaymentSheet(
+          context: context,
+          orderId: order.id,
+          bookingId: booking['bookingId'] as String? ?? '',
+          deeplink: booking['deeplink'] as String,
+          amount: order.total,
+        );
+      } else {
+        await Db.markCashOrderPaid(order.id);
+        if (mounted) snack(context, 'Order marked as paid.');
+      }
+    } catch (error) {
+      if (mounted) snack(context, 'Could not complete payment: $error');
+    } finally {
+      if (mounted) setState(() => _paying = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final order = widget.order;
+    final canPay = order.status == 'confirmed' && order.paymentStatus != 'paid';
+    return SubPage(
+      title: 'Order details',
+      subtitle: 'Review the supplier and order status before payment.',
+      bottom: canPay
+          ? PrimaryButton(
+              order.payment == 'eSewa'
+                  ? 'Pay with eSewa'
+                  : 'Confirm cash payment',
+              _pay,
+              loading: _paying,
+            )
+          : null,
+      children: [
+        HCard(
+          accent: HColors.forest,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Order #${order.number}',
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                  orderChip(order.status, order.statusLabel),
+                ],
+              ),
+              for (final item in order.items)
+                KV(
+                  '${item.name} ${kgText(item.qtyKg)} × ${npr(item.price)}',
+                  npr(item.total),
+                ),
+              const Divider(),
+              KV('Total', npr(order.total), bold: true),
+            ],
+          ),
+        ),
+        HCard(
+          accent: HColors.orange,
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => SupplierOrderProfilePage(
+                supplierId: order.supplierId,
+                supplierName: order.supplierName,
+              ),
+            ),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Supplier',
+                      style: TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                    Text(
+                      order.supplierName,
+                      style: const TextStyle(
+                        color: HColors.muted,
+                        fontSize: 12,
+                      ),
+                    ),
+                    Live<AppUser?>(
+                      create: () => Db.watchUser(order.supplierId),
+                      builder: (context, farmer) => RatingSummary(
+                        average: farmer?.ratingAverage ?? 0,
+                        count: farmer?.ratingCount ?? 0,
+                      ),
+                    ),
+                    const Text(
+                      'Tap to view this farmer’s other available produce',
+                      style: TextStyle(color: HColors.forest, fontSize: 11),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right, color: HColors.forest),
+            ],
+          ),
+        ),
+        if (order.status == 'delivered' && order.reviewRating == null)
+          SoftButton(
+            'Review this farmer',
+            _submittingReview ? null : _reviewFarmer,
+          ),
+        if (order.reviewRating != null)
+          HCard(
+            accent: HColors.forest,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Your review',
+                  style: TextStyle(fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    RatingStars(
+                      rating: order.reviewRating!.toDouble(),
+                      size: 17,
+                    ),
+                    const SizedBox(width: 6),
+                    Text('${order.reviewRating}/5'),
+                  ],
+                ),
+                if (order.reviewComment.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(order.reviewComment),
+                ],
+              ],
+            ),
+          ),
+        HCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Delivery',
+                style: TextStyle(fontWeight: FontWeight.w800),
+              ),
+              KV('Address', order.address),
+              KV('Schedule', '${dShort(order.deliveryDate)} • ${order.window}'),
+              KV('Payment method', order.payment),
+              KV(
+                'Payment status',
+                order.paymentStatus == 'paid'
+                    ? 'Paid'
+                    : order.payment == 'eSewa'
+                    ? 'Awaiting payment'
+                    : 'Due',
+              ),
+              if (order.status == 'pending')
+                const Text(
+                  'Payment becomes available after the farmer accepts.',
+                  style: TextStyle(color: HColors.muted, fontSize: 11.5),
+                ),
+            ],
+          ),
+        ),
+        if (order.status == 'pending')
+          SoftButton('Cancel order', () async {
+            if (await confirm(
+              context,
+              'Cancel this order?',
+              'The reserved produce will be returned to available stock.',
+              yes: 'Cancel order',
+            )) {
+              try {
+                await Db.setOrderStatus(order.id, 'cancelled');
+              } catch (error) {
+                if (context.mounted) {
+                  snack(context, 'Could not cancel the order: $error');
+                }
+              }
+            }
+          }, danger: true),
+      ],
+    );
+  }
+}
+
+class SupplierOrderProfilePage extends StatelessWidget {
+  const SupplierOrderProfilePage({
+    super.key,
+    required this.supplierId,
+    required this.supplierName,
+  });
+  final String supplierId, supplierName;
+
+  @override
+  Widget build(BuildContext context) => SubPage(
+    title: 'Supplier profile',
+    subtitle: 'Farm details and currently available produce.',
+    children: [
+      Live<AppUser?>(
+        create: () => Db.watchUser(supplierId),
+        builder: (context, farmer) {
+          if (farmer == null || farmer.role != 'farmer') {
+            return const EmptyState('Farmer profile is no longer available.');
+          }
+          return HCard(
+            accent: HColors.forest,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        farmer.farmName.isNotEmpty
+                            ? farmer.farmName
+                            : supplierName,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 16,
+                        ),
+                      ),
+                    ),
+                    StatusChip(
+                      farmer.isVerified ? 'Verified' : 'Verification pending',
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                RatingSummary(
+                  average: farmer.ratingAverage,
+                  count: farmer.ratingCount,
+                ),
+                if (farmer.name.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Farmer: ${farmer.name}',
+                    style: const TextStyle(color: HColors.muted, fontSize: 12),
+                  ),
+                ],
+                if (farmer.location.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  KV('Farm location', farmer.location),
+                ],
+                if (farmer.farmInfo.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    farmer.farmInfo,
+                    style: const TextStyle(color: HColors.muted, fontSize: 12),
+                  ),
+                ],
+              ],
+            ),
+          );
+        },
+      ),
+      const SectionHeader('Business reviews'),
+      FarmerReviews(farmerId: supplierId),
+      const SectionHeader('Available produce'),
+      Live<List<Product>>(
+        create: Db.watchProducts,
+        builder: (context, products) {
+          final available = products
+              .where((product) => product.supplierId == supplierId)
+              .toList();
+          if (available.isEmpty) {
+            return const EmptyState(
+              'This farmer has no other produce available right now.',
+            );
+          }
+          return Column(
+            children: [
+              for (final product in available)
+                HCard(
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${product.name} • Grade ${product.grade}',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            Text(
+                              '${kgText(product.qtyKg)} available',
+                              style: const TextStyle(
+                                color: HColors.muted,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Text(
+                        '${npr(product.price)} / kg',
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    ],
   );
 }
 
@@ -786,7 +1354,7 @@ class _ScheduleCard extends StatelessWidget {
           ),
           const Divider(height: 16),
           for (final l in s.lines)
-            KV(l.name, '${l.qtyKg.round()} kg × ${npr(l.price)}'),
+            KV(l.name, '${kgText(l.qtyKg)} × ${npr(l.price)}'),
           const Divider(height: 16),
           KV(
             'Total per delivery',

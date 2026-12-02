@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/theme.dart';
 import '../../core/utils.dart';
 import '../../core/widgets.dart';
+import '../../core/rating_widgets.dart';
 import '../../models/models.dart';
 import '../../services/api_client.dart';
 import '../../services/db.dart';
@@ -16,6 +17,18 @@ StatusChip verificationChip(AppUser u) {
       return StatusChip.red('Rejected');
     default:
       return StatusChip.orange('Pending verification');
+  }
+}
+
+Future<void> _updateOrderStatus(
+  BuildContext context,
+  String orderId,
+  String status,
+) async {
+  try {
+    await Db.setOrderStatus(orderId, status);
+  } catch (error) {
+    if (context.mounted) snack(context, 'Could not update the order: $error');
   }
 }
 
@@ -238,6 +251,7 @@ class MyHarvestTab extends StatelessWidget {
                     const SizedBox(height: 4),
                     KV('Harvest date', dShort(b.harvestDate)),
                     KV('Price/kg', npr(b.price)),
+                    KV('Minimum order', kgText(b.minOrderKg)),
                     KV(
                       'Collection',
                       b.collectionDate == null
@@ -294,8 +308,9 @@ class MyHarvestTab extends StatelessWidget {
       ),
       PrimaryButton(
         'Add another batch',
-        () => Navigator.of(context)
-            .push(MaterialPageRoute(builder: (_) => const AddHarvestPage())),
+        () => Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => const AddHarvestPage())),
         icon: Icons.add,
       ),
     ],
@@ -319,10 +334,9 @@ class _AddHarvestPageState extends State<AddHarvestPage> {
       widget.existing?.collectionDate ??
       dayOnly(DateTime.now()).add(const Duration(days: 1));
   late final _qty = TextEditingController(
-    text: widget.existing == null
-        ? ''
-        : widget.existing!.qtyKg.round().toString(),
+    text: widget.existing == null ? '' : widget.existing!.qtyKg.toString(),
   );
+  late final _minQty = TextEditingController(text: '${minimumOrderKg.toInt()}');
   late final _price = TextEditingController(
     text: widget.existing == null
         ? ''
@@ -336,6 +350,7 @@ class _AddHarvestPageState extends State<AddHarvestPage> {
   @override
   void dispose() {
     _qty.dispose();
+    _minQty.dispose();
     _price.dispose();
     _loc.dispose();
     super.dispose();
@@ -371,6 +386,7 @@ class _AddHarvestPageState extends State<AddHarvestPage> {
           category: categoryFor(_produce),
           price: toD(_price.text),
           qtyKg: toD(_qty.text),
+          minOrderKg: minimumOrderKg,
           supplierId: u.uid,
           supplierName: u.farmName.isNotEmpty ? u.farmName : u.name,
           location: _loc.text.trim(),
@@ -521,8 +537,12 @@ class _AddHarvestPageState extends State<AddHarvestPage> {
                           controller: _qty,
                           hint: '120',
                           label: 'Quantity (kg)',
-                          keyboard: TextInputType.number,
-                          validator: (v) => toD(v) > 0 ? null : 'Enter kg',
+                          keyboard: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          validator: (v) => toD(v) >= minimumOrderKg
+                              ? null
+                              : 'Enter at least ${minimumOrderKg.toInt()} kg',
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -536,6 +556,17 @@ class _AddHarvestPageState extends State<AddHarvestPage> {
                         ),
                       ),
                     ],
+                  ),
+                  const SizedBox(height: 10),
+                  HField(
+                    controller: _minQty,
+                    hint: '${minimumOrderKg.toInt()}',
+                    label: 'Minimum order (kg)',
+                    readOnly: true,
+                  ),
+                  const Text(
+                    'The minimum order is fixed at 20 kg.',
+                    style: TextStyle(color: HColors.muted, fontSize: 11),
                   ),
                   Live<Map<String, List<double>>>(
                     create: Db.watchPrices,
@@ -624,6 +655,10 @@ class FarmerOrdersTab extends StatelessWidget {
                     for (final i in o.items)
                       KV(i.name, '${kgText(i.qtyKg)} × ${npr(i.price)}'),
                     KV('Total', npr(o.total), bold: true),
+                    KV(
+                      'Payment',
+                      '${o.payment} • ${o.paymentStatus == 'paid' ? 'Paid' : 'Awaiting payment'}',
+                    ),
                     KV('Collection', '${dShort(o.deliveryDate)} • ${o.window}'),
                     if (o.status == 'pending') ...[
                       const SizedBox(height: 8),
@@ -632,7 +667,11 @@ class FarmerOrdersTab extends StatelessWidget {
                           Expanded(
                             child: PrimaryButton(
                               'Accept',
-                              () => Db.setOrderStatus(o.id, 'confirmed'),
+                              () => _updateOrderStatus(
+                                context,
+                                o.id,
+                                'confirmed',
+                              ),
                             ),
                           ),
                           const SizedBox(width: 8),
@@ -644,7 +683,12 @@ class FarmerOrdersTab extends StatelessWidget {
                                 'The buyer will be notified.',
                                 yes: 'Decline',
                               )) {
-                                await Db.setOrderStatus(o.id, 'declined');
+                                if (!context.mounted) return;
+                                await _updateOrderStatus(
+                                  context,
+                                  o.id,
+                                  'declined',
+                                );
                               }
                             }),
                           ),
@@ -681,21 +725,22 @@ class CollectionDetailsPage extends StatelessWidget {
           : (o.status == 'collected' ? 'delivered' : null);
       return SubPage(
         title: 'Collection Details',
-        subtitle: 'Confirm quality requirements, location and quantity before pickup.',
+        subtitle:
+            'Confirm quality requirements, location and quantity before pickup.',
         bottom: o.status == 'pending'
             ? Row(
                 children: [
                   Expanded(
                     child: PrimaryButton(
                       'Accept',
-                      () => Db.setOrderStatus(o.id, 'confirmed'),
+                      () => _updateOrderStatus(context, o.id, 'confirmed'),
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: OutlineBtn(
                       'Decline',
-                      () => Db.setOrderStatus(o.id, 'declined'),
+                      () => _updateOrderStatus(context, o.id, 'declined'),
                     ),
                   ),
                 ],
@@ -706,7 +751,7 @@ class CollectionDetailsPage extends StatelessWidget {
                       next == 'collected'
                           ? 'Mark as collected'
                           : 'Mark as delivered',
-                      () => Db.setOrderStatus(o.id, next),
+                      () => _updateOrderStatus(context, o.id, next),
                     )),
         children: [
           HCard(
@@ -869,7 +914,14 @@ class EarningsTab extends StatelessWidget {
         create: () => Db.watchSupplierOrders(user.uid),
         builder: (context, orders) {
           final done = orders.where((o) => o.status == 'delivered').toList();
-          final gross = done.fold(0.0, (a, o) => a + o.subtotal);
+          final paidOrders = orders
+              .where((o) => o.paymentStatus == 'paid')
+              .toList();
+          final paidAndDelivered = done
+              .where((o) => o.paymentStatus == 'paid')
+              .toList();
+          final received = paidOrders.fold(0.0, (a, o) => a + o.subtotal);
+          final gross = paidAndDelivered.fold(0.0, (a, o) => a + o.subtotal);
           final fee = gross * platformFeeRate;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -882,7 +934,7 @@ class EarningsTab extends StatelessWidget {
                       children: [
                         const Expanded(
                           child: Text(
-                            'Current cycle',
+                            'Payout-eligible balance',
                             style: TextStyle(fontWeight: FontWeight.w800),
                           ),
                         ),
@@ -891,7 +943,9 @@ class EarningsTab extends StatelessWidget {
                     ),
                     const SizedBox(height: 6),
                     KV('Completed orders', '${done.length}'),
-                    KV('Gross earnings', npr(gross)),
+                    KV('Payments received', npr(received)),
+                    KV('Paid & delivered', '${paidAndDelivered.length}'),
+                    KV('Payout-eligible gross', npr(gross)),
                     KV(
                       'Platform fee (${(platformFeeRate * 100).round()}%)',
                       '− ${npr(fee)}',
@@ -903,29 +957,38 @@ class EarningsTab extends StatelessWidget {
               ),
               PrimaryButton(
                 'Request payout',
-                done.isEmpty
+                paidAndDelivered.isEmpty
                     ? null
                     : () async {
-                        await ApiClient.instance.postJson(
-                          '/payouts/request',
-                          body: {
-                            'farmerId': user.uid,
-                            'amount': gross - fee,
-                          },
-                        );
-                        if (context.mounted) {
-                          snack(
-                            context,
-                            'Payout request sent to Harvesta staff.',
+                        try {
+                          await ApiClient.instance.postJson(
+                            '/payouts/request',
+                            body: {'farmerId': user.uid, 'amount': gross - fee},
                           );
+                          if (context.mounted) {
+                            snack(
+                              context,
+                              'Payout request sent to Harvesta staff.',
+                            );
+                          }
+                        } catch (error) {
+                          if (context.mounted) {
+                            snack(context, 'Could not request payout: $error');
+                          }
                         }
                       },
               ),
               const SectionHeader('Completed order records'),
               if (done.isEmpty)
-                const EmptyState(
-                  'Delivered orders will be listed here.',
-                  icon: Icons.receipt_long_outlined,
+                const SizedBox(
+                  height: 220,
+                  child: Center(
+                    child: EmptyState(
+                      'Delivered orders will be listed here.',
+                      icon: Icons.receipt_long_outlined,
+                      center: true,
+                    ),
+                  ),
                 ),
               for (final o in done)
                 HCard(
@@ -936,6 +999,11 @@ class EarningsTab extends StatelessWidget {
                         'Gross ${npr(o.subtotal)} − fee ${npr(o.subtotal * platformFeeRate)}',
                         npr(o.subtotal * (1 - platformFeeRate)),
                         bold: true,
+                      ),
+                      KV('Payment method', o.payment),
+                      KV(
+                        'Payment status',
+                        o.paymentStatus == 'paid' ? 'Paid' : 'Awaiting payment',
                       ),
                     ],
                   ),
@@ -1037,6 +1105,36 @@ class FarmerProfilePage extends StatelessWidget {
               KV('Practices / crops', u.farmInfo.isEmpty ? '—' : u.farmInfo),
             ],
           ),
+        ),
+        Live<AppUser?>(
+          create: () => Db.watchUser(u.uid),
+          builder: (context, farmer) {
+            final current = farmer ?? u;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                HCard(
+                  accent: HColors.orange,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Business rating',
+                        style: TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 6),
+                      RatingSummary(
+                        average: current.ratingAverage,
+                        count: current.ratingCount,
+                      ),
+                    ],
+                  ),
+                ),
+                const SectionHeader('Business reviews'),
+                FarmerReviews(farmerId: u.uid),
+              ],
+            );
+          },
         ),
         Live<List<HOrder>>(
           create: () => Db.watchSupplierOrders(u.uid),

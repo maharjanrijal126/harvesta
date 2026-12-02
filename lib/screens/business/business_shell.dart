@@ -139,37 +139,50 @@ class BusinessHome extends StatelessWidget {
         ],
       ),
       const SizedBox(height: 8),
-      Live<List<Product>>(
-        create: Db.watchProducts,
-        builder: (context, products) {
-          final top = [...products]..sort((a, b) => b.qtyKg.compareTo(a.qtyKg));
-          final suppliers = suppliersFrom(products);
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SectionHeader(
-                'Recommended produce',
-                action: 'See all',
-                onAction: () => onOpenTab(1),
-              ),
-              GridView.count(
-                crossAxisCount: 2,
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                mainAxisSpacing: 10,
-                crossAxisSpacing: 10,
-                childAspectRatio: 1.25,
-                children: [for (final p in top.take(4)) _MiniProduct(p)],
-              ),
-              SectionHeader(
-                'Verified suppliers',
-                action: 'See all',
-                onAction: () => onOpenTab(3),
-              ),
-              for (final s in suppliers.take(3)) SupplierTile(s, products),
-            ],
-          );
-        },
+      Live<List<AppUser>>(
+        create: Db.watchUsers,
+        builder: (context, users) => Live<List<Product>>(
+          create: Db.watchProducts,
+          builder: (context, products) {
+            final top = [...products]
+              ..sort((a, b) => b.qtyKg.compareTo(a.qtyKg));
+            final suppliers = suppliersFrom(users, products);
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SectionHeader(
+                  'Available produce',
+                  action: 'See all',
+                  onAction: () => onOpenTab(1),
+                ),
+                if (top.isEmpty)
+                  const EmptyState(
+                    'No produce is currently available from verified farmers.',
+                  ),
+                if (top.isNotEmpty)
+                  GridView.count(
+                    crossAxisCount: 2,
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    mainAxisSpacing: 10,
+                    crossAxisSpacing: 10,
+                    childAspectRatio: 1.25,
+                    children: [for (final p in top.take(4)) _MiniProduct(p)],
+                  ),
+                SectionHeader(
+                  'Verified suppliers',
+                  action: 'See all',
+                  onAction: () => onOpenTab(3),
+                ),
+                if (suppliers.isEmpty)
+                  const EmptyState(
+                    'No verified farmer accounts are available yet.',
+                  ),
+                for (final s in suppliers.take(3)) SupplierTile(s),
+              ],
+            );
+          },
+        ),
       ),
     ],
   );
@@ -210,14 +223,19 @@ class _MiniProduct extends StatelessWidget {
         const Spacer(),
         Row(
           children: [
+            Expanded(
+              child: Text(
+                kgText(p.qtyKg),
+                style: const TextStyle(fontSize: 11, color: HColors.muted),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: 4),
             Text(
               '${npr(p.price)}/kg',
-              style: const TextStyle(fontSize: 11, color: HColors.muted),
-            ),
-            const Spacer(),
-            Text(
-              kgText(p.qtyKg),
               style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+              maxLines: 1,
             ),
           ],
         ),

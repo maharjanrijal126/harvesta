@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../core/theme.dart';
 import '../../core/utils.dart';
 import '../../core/widgets.dart';
+import '../../core/rating_widgets.dart';
 import '../../core/images.dart';
 import '../../models/models.dart';
 import '../../services/db.dart';
@@ -179,7 +180,7 @@ class _CatalogueViewState extends State<CatalogueView> {
                 ),
               for (final p in list) ProductTile(p),
               const Text(
-                'Verified suppliers • Prices are set by suppliers. Availability and prices shown are sample prototype data until farmers publish batches.',
+                'Products and availability are shown from verified farmers’ published harvest batches. Prices are set by each farmer.',
                 style: TextStyle(color: HColors.muted, fontSize: 10.5),
               ),
             ],
@@ -241,16 +242,17 @@ class ProductTile extends StatelessWidget {
               const SizedBox(height: 6),
               Row(
                 children: [
+                  Expanded(
+                    child: Text(
+                      '${kgText(p.qtyKg)} available',
+                      style: const TextStyle(fontSize: 12.5),
+                    ),
+                  ),
                   Text(
                     '${npr(p.price)} / kg',
-                    style: const TextStyle(fontSize: 12.5),
-                  ),
-                  const Spacer(),
-                  Text(
-                    '${kgText(p.qtyKg)} available',
                     style: const TextStyle(
-                      fontWeight: FontWeight.w800,
                       fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
                     ),
                   ),
                 ],
@@ -283,7 +285,10 @@ class ProductDetailPage extends StatefulWidget {
 }
 
 class _ProductDetailPageState extends State<ProductDetailPage> {
-  late double _qty = widget.product.qtyKg < 50 ? widget.product.qtyKg : 50;
+  late double _qty = (widget.product.qtyKg < 50 ? widget.product.qtyKg : 50)
+      .clamp(widget.product.minOrderKg, widget.product.qtyKg)
+      .toDouble();
+  bool _qtyValid = true;
 
   @override
   Widget build(BuildContext context) {
@@ -295,24 +300,31 @@ class _ProductDetailPageState extends State<ProductDetailPage> {
       bottom: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          PrimaryButton('Add to order', () async {
-            final ok = await addToCart(context, p, _qty);
-            if (ok && context.mounted) {
-              snack(context, '${p.name} added to your order.');
-              Navigator.of(
-                context,
-              ).push(MaterialPageRoute(builder: (_) => const CartPage()));
-            }
-          }),
+          PrimaryButton(
+            _qtyValid ? 'Add to order' : 'Enter a valid quantity',
+            _qtyValid
+                ? () async {
+                    final ok = await addToCart(context, p, _qty);
+                    if (ok && context.mounted) {
+                      snack(context, '${p.name} added to your order.');
+                      Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const CartPage()),
+                      );
+                    }
+                  }
+                : null,
+          ),
           const SizedBox(height: 8),
           OutlineBtn(
             'Compare suppliers',
-            () => Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) =>
-                    SupplierComparisonPage(produce: p.name, qty: _qty),
-              ),
-            ),
+            _qtyValid
+                ? () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          SupplierComparisonPage(produce: p.name, qty: _qty),
+                    ),
+                  )
+                : null,
           ),
         ],
       ),
@@ -366,6 +378,18 @@ class _ProductDetailPageState extends State<ProductDetailPage> {
         ),
         HCard(
           accent: HColors.orange,
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => SupplierProfilePage(
+                supplier: SupplierInfo(
+                  id: p.supplierId,
+                  name: p.supplierName,
+                  location: p.location,
+                  produce: [p.name],
+                ),
+              ),
+            ),
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -377,6 +401,18 @@ class _ProductDetailPageState extends State<ProductDetailPage> {
               Text(
                 '${p.verified ? 'Verified ' : ''}${p.supplierName} • ${p.location}',
                 style: const TextStyle(color: HColors.muted, fontSize: 12),
+              ),
+              Live<AppUser?>(
+                create: () => Db.watchUser(p.supplierId),
+                builder: (context, farmer) => RatingSummary(
+                  average: farmer?.ratingAverage ?? 0,
+                  count: farmer?.ratingCount ?? 0,
+                ),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Tap to view supplier and other available produce',
+                style: TextStyle(color: HColors.forest, fontSize: 11),
               ),
             ],
           ),
@@ -409,8 +445,10 @@ class _ProductDetailPageState extends State<ProductDetailPage> {
               ),
               QtyStepper(
                 value: _qty,
+                min: p.minOrderKg,
                 max: p.qtyKg,
                 onChanged: (v) => setState(() => _qty = v),
+                onValidityChanged: (valid) => setState(() => _qtyValid = valid),
               ),
             ],
           ),

@@ -14,15 +14,51 @@ export interface PayoutRequestDoc {
   paidAt?: Date;
 }
 
+export class PayoutConflict extends Error {}
+
 export async function createPayoutRequest(
   farmerId: string,
   amount: number,
 ): Promise<string> {
-  const ref = await db.collection('payout_requests').add({
-    farmerId,
-    amount,
-    status: 'requested',
-    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+  const ref = db.collection('payout_requests').doc();
+  await db.runTransaction(async (transaction) => {
+    const ordersQuery = db.collection('orders').where('supplierId', '==', farmerId);
+    const payoutsQuery = db
+      .collection('payout_requests')
+      .where('farmerId', '==', farmerId);
+    const [orders, payouts] = await Promise.all([
+      transaction.get(ordersQuery),
+      transaction.get(payoutsQuery),
+    ]);
+
+    const eligible = orders.docs
+      .map((doc) => doc.data())
+      .filter(
+        (order) => order.status === 'delivered' && order.paymentStatus === 'paid',
+      );
+    const gross = eligible.reduce(
+      (total, order) => total + Number(order.subtotal ?? 0),
+      0,
+    );
+    const earned = gross * 0.97;
+    const reserved = payouts.docs
+      .map((doc) => doc.data())
+      .filter((payout) => payout.status !== 'rejected')
+      .reduce((total, payout) => total + Number(payout.amount ?? 0), 0);
+    const available = Math.max(0, earned - reserved);
+
+    if (amount <= 0 || amount > available + 0.01) {
+      throw new PayoutConflict(
+        `requested payout exceeds the available paid-and-delivered balance of NPR ${available.toFixed(2)}`,
+      );
+    }
+
+    transaction.create(ref, {
+      farmerId,
+      amount,
+      status: 'requested',
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
   });
   return ref.id;
 }
@@ -54,6 +90,20 @@ export async function setUserVerification(
 
 export async function setOrderStatus(id: string, status: string): Promise<void> {
   await db.collection('orders').doc(id).update({ status, updatedAt: new Date() });
+}
+
+export async function setOrderPaymentStatus(
+  id: string,
+  paymentStatus: 'unpaid' | 'due' | 'paid' | 'failed' | 'cancelled',
+): Promise<boolean> {
+  const ref = db.collection('orders').doc(id);
+  return db.runTransaction(async (transaction) => {
+    const doc = await transaction.get(ref);
+    if (!doc.exists) throw new Error(`Order ${id} not found`);
+    if (doc.data()?.paymentStatus === paymentStatus) return false;
+    transaction.update(ref, { paymentStatus, updatedAt: new Date() });
+    return true;
+  });
 }
 
 export async function getOrder(id: string) {

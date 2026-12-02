@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { requireAuth, requireRole, AuthedRequest } from '../auth';
-import { notifyUser } from '../services/notification_service';
+import { notifyUserInBackground } from '../services/notification_service';
 import { getOrder } from '../services/firestore';
 
 const router = Router();
@@ -21,8 +21,8 @@ router.post('/send', requireAuth, requireRole('admin'), async (req: AuthedReques
   }
   const { uid, title, body, data } = parse.data;
 
-  await notifyUser(uid, { title, body, data, category: 'admin' });
   res.json({ ok: true, uid, title, body, data, status: 'sent' });
+  notifyUserInBackground(uid, { title, body, data, category: 'admin' });
 });
 
 const orderStatusSchema = z.object({
@@ -85,8 +85,10 @@ router.post('/order-status', requireAuth, async (req: AuthedRequest, res) => {
     if (businessId) targets.push(businessId);
   }
 
-  await Promise.all(targets.map((uid) => notifyUser(uid, { ...copy, data, category: 'orders' })));
   res.json({ ok: true, orderId, status, notified: targets.length });
+  for (const uid of targets) {
+    notifyUserInBackground(uid, { ...copy, data, category: 'orders' });
+  }
 });
 
 export default router;

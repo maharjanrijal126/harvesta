@@ -31,7 +31,7 @@ class Db {
       _c('users').doc(uid).update({'verificationStatus': status});
 
   // ---------- harvest batches / catalogue ----------
-  /// Published farmer batches + sample products, so the catalogue is never empty in demos.
+  /// Only currently published, orderable farmer batches are shown to buyers.
   static Stream<List<Product>> watchProducts() =>
       _c('harvests')
           .where('status', isEqualTo: 'published')
@@ -40,8 +40,7 @@ class Db {
             (s) => [
               ...s.docs
                   .map((d) => Product.fromMap(d.id, d.data()))
-                  .where((p) => p.qtyKg > 0),
-              ...sampleProducts(),
+                  .where((p) => p.qtyKg >= minimumOrderKg),
             ],
           );
 
@@ -78,11 +77,26 @@ class Db {
     return l;
   }
 
-  static Future<String> placeOrder(HOrder o) async {
-    final ref = await _c('orders').add(o.toMap());
-    unawaited(_notifyOrder(ref.id, 'pending'));
-    return ref.id;
+  static Future<Map<String, dynamic>> placeOrder(HOrder o) async {
+    final result = await ApiClient.instance.postJson(
+      '/orders/place',
+      body: {
+        'number': o.number,
+        'supplierId': o.supplierId,
+        'items': [
+          for (final item in o.items)
+            {'productId': item.productId, 'qtyKg': item.qtyKg},
+        ],
+        'deliveryDate': o.deliveryDate.toUtc().toIso8601String(),
+        'window': o.window,
+        'address': o.address,
+        'payment': o.payment,
+        'recurring': o.recurring,
+      },
+    );
+    return result;
   }
+
   static Stream<List<HOrder>> watchBusinessOrders(String uid) =>
       _c('orders').where('businessId', isEqualTo: uid).snapshots().map(_orders);
   static Stream<List<HOrder>> watchSupplierOrders(String uid) =>
@@ -95,21 +109,17 @@ class Db {
           .snapshots()
           .map((d) => d.exists ? HOrder.fromMap(d.id, d.data()!) : null);
   static Future<void> setOrderStatus(String id, String status) async {
-    await _c('orders').doc(id).update({'status': status});
-    await _notifyOrder(id, status);
+    await ApiClient.instance.postJson(
+      '/orders/status',
+      body: {'orderId': id, 'status': status},
+    );
   }
 
-  /// Best-effort server-side fan-out so the counterparty gets a push/in-app
-  /// alert for an order status change. Never blocks or throws.
-  static Future<void> _notifyOrder(String orderId, String status) async {
-    try {
-      await ApiClient.instance.postJson(
-        '/notifications/order-status',
-        body: {'orderId': orderId, 'status': status},
-      );
-    } catch (_) {
-      // Notification delivery is best-effort.
-    }
+  static Future<void> markCashOrderPaid(String id) async {
+    await ApiClient.instance.postJson(
+      '/orders/mark-paid',
+      body: {'orderId': id},
+    );
   }
 
   // ---------- recurring schedules ----------

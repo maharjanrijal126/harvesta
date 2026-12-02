@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 
 import '../models/models.dart';
+import 'api_client.dart';
 import './push_tokens.dart';
 
 class AuthException implements Exception {
@@ -46,6 +50,15 @@ class AuthService {
           return 'Too many attempts. Please wait a moment and try again.';
         case 'network-request-failed':
           return 'Network error. Check your connection and try again.';
+      }
+    }
+    if (e is FirebaseException) {
+      switch (e.code) {
+        case 'permission-denied':
+          return 'Firebase denied access to this account operation. Check Firestore security rules.';
+        case 'unavailable':
+        case 'deadline-exceeded':
+          return 'Firebase is not responding. Check the device connection and Firebase project configuration.';
       }
     }
     return 'Something went wrong. Please try again.';
@@ -99,21 +112,26 @@ class AuthService {
       email: email.trim(),
       password: password,
     );
-    await cred.user!.updateDisplayName(businessName.trim());
-    await _users
-        .doc(cred.user!.uid)
-        .set(
-          AppUser(
-            uid: cred.user!.uid,
-            role: 'business',
-            name: businessName.trim(),
-            email: email.trim(),
-            phone: phone.trim(),
-            businessName: businessName.trim(),
-            city: city.trim(),
-            address: city.trim(),
-          ).toMap(),
-        );
+    try {
+      await cred.user!.updateDisplayName(businessName.trim());
+      await _users
+          .doc(cred.user!.uid)
+          .set(
+            AppUser(
+              uid: cred.user!.uid,
+              role: 'business',
+              name: businessName.trim(),
+              email: email.trim(),
+              phone: phone.trim(),
+              businessName: businessName.trim(),
+              city: city.trim(),
+              address: city.trim(),
+            ).toMap(),
+          );
+    } catch (error) {
+      await _removeIncompleteAccount(cred.user);
+      throw AuthException('Could not save your business profile: $error');
+    }
   }
 
   static Future<void> registerFarmer({
@@ -130,22 +148,45 @@ class AuthService {
       email: normalizedEmail,
       password: password,
     );
-    await cred.user!.updateDisplayName(fullName.trim());
-    final profile = AppUser(
-      uid: cred.user!.uid,
-      role: 'farmer',
-      name: fullName.trim(),
-      email: normalizedEmail,
-      phone: phone.trim(),
-      farmName: farmName.trim(),
-      location: location.trim(),
-      farmInfo: farmInfo.trim(),
-      verificationStatus: 'pending',
-    ).toMap();
-    profile['phoneDigits'] = farmerPhoneDigits(phone);
-    await _users
-        .doc(cred.user!.uid)
-        .set(profile);
+    try {
+      await cred.user!.updateDisplayName(fullName.trim());
+      final profile = AppUser(
+        uid: cred.user!.uid,
+        role: 'farmer',
+        name: fullName.trim(),
+        email: normalizedEmail,
+        phone: phone.trim(),
+        farmName: farmName.trim(),
+        location: location.trim(),
+        farmInfo: farmInfo.trim(),
+        verificationStatus: 'pending',
+      ).toMap();
+      profile['phoneDigits'] = farmerPhoneDigits(phone);
+      await _users.doc(cred.user!.uid).set(profile);
+    } catch (error) {
+      await _removeIncompleteAccount(cred.user);
+      throw AuthException('Could not save your farmer profile: $error');
+    }
+    unawaited(PushTokens.instance.register());
+    unawaited(
+      ApiClient.instance
+          .postJson('/verify/submit', body: {'documents': []})
+          .then<void>((_) {})
+          .catchError((Object error) {
+            debugPrint(
+              'Could not notify admins about farmer registration: $error',
+            );
+          }),
+    );
+  }
+
+  static Future<void> _removeIncompleteAccount(User? user) async {
+    if (user == null) return;
+    try {
+      await user.delete();
+    } on FirebaseAuthException {
+      await _auth.signOut();
+    }
   }
 
   /// Returns true if a reset email was sent, false if a support request was filed instead

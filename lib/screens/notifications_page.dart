@@ -55,9 +55,12 @@ class NotificationsPage extends StatelessWidget {
       create: () => Db.watchNotifications(uid),
       builder: (context, items) {
         if (items.isEmpty) {
-          return const EmptyState(
-            'No notifications yet.',
-            icon: Icons.notifications_none,
+          return const Center(
+            child: EmptyState(
+              'No notifications yet.',
+              icon: Icons.notifications_none,
+              center: true,
+            ),
           );
         }
         return ListView.builder(
@@ -141,9 +144,9 @@ class NotificationBell extends StatelessWidget {
       final unread = items.where((n) => !n.read).length;
       return IconButton(
         tooltip: 'Notifications',
-        onPressed: () => Navigator.of(context).push(
-          MaterialPageRoute(builder: (_) => NotificationsPage(uid: uid)),
-        ),
+        onPressed: () => Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => NotificationsPage(uid: uid))),
         icon: Badge(
           isLabelVisible: unread > 0,
           label: Text('$unread'),

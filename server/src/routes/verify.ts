@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { requireAuth, AuthedRequest } from '../auth';
 import { setUserVerification } from '../services/firestore';
-import { notifyAdmins } from '../services/notification_service';
+import { notifyAdminsInBackground } from '../services/notification_service';
 
 const router = Router();
 
@@ -27,15 +27,14 @@ router.post('/submit', requireAuth, async (req: AuthedRequest, res) => {
     return;
   }
 
-    const documents = parse.data.documents;
     await setUserVerification(uid, 'pending');
-    await notifyAdmins({
+    res.json({ ok: true, verificationStatus: 'pending' });
+    notifyAdminsInBackground({
       title: 'New verification submission',
       body: 'A user has submitted documents and is awaiting review.',
       data: { type: 'verification', uid },
       category: 'admin',
     });
-    res.json({ ok: true, verificationStatus: 'pending', documents });
 });
 
 export default router;

@@ -67,10 +67,13 @@ class HLogo extends StatelessWidget {
             color: light ? Colors.white : HColors.forest,
             shape: BoxShape.circle,
           ),
-          child: Icon(
-            Icons.eco,
-            color: light ? HColors.forest : Colors.white,
-            size: size * 0.6,
+          child: Text(
+            'H',
+            style: TextStyle(
+              color: light ? HColors.forest : Colors.white,
+              fontWeight: FontWeight.w900,
+              fontSize: size * 0.6,
+            ),
           ),
         ),
       ),
@@ -349,6 +352,7 @@ class HField extends StatelessWidget {
     this.label,
     this.icon,
     this.obscure = false,
+    this.readOnly = false,
     this.keyboard,
     this.validator,
     this.maxLines = 1,
@@ -359,6 +363,7 @@ class HField extends StatelessWidget {
   final String? label;
   final IconData? icon;
   final bool obscure;
+  final bool readOnly;
   final TextInputType? keyboard;
   final String? Function(String?)? validator;
   final int maxLines;
@@ -384,6 +389,7 @@ class HField extends StatelessWidget {
         TextFormField(
           controller: controller,
           obscureText: obscure,
+          readOnly: readOnly,
           keyboardType: keyboard,
           validator: validator,
           maxLines: obscure ? 1 : maxLines,
@@ -445,22 +451,36 @@ class EmojiTile extends StatelessWidget {
 }
 
 class EmptyState extends StatelessWidget {
-  const EmptyState(this.text, {super.key, this.icon = Icons.inbox_outlined});
+  const EmptyState(
+    this.text, {
+    super.key,
+    this.icon = Icons.inbox_outlined,
+    this.center = false,
+  });
   final String text;
   final IconData icon;
+  final bool center;
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 40),
-    child: Column(
-      children: [
-        Icon(icon, size: 44, color: HColors.muted),
-        const SizedBox(height: 10),
-        Text(
-          text,
-          textAlign: TextAlign.center,
-          style: const TextStyle(color: HColors.muted),
-        ),
-      ],
+    child: SizedBox(
+      width: double.infinity,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: center
+            ? MainAxisAlignment.center
+            : MainAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Icon(icon, size: 44, color: HColors.muted),
+          const SizedBox(height: 10),
+          Text(
+            text,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: HColors.muted),
+          ),
+        ],
+      ),
     ),
   );
 }
@@ -470,54 +490,107 @@ class QtyStepper extends StatelessWidget {
     super.key,
     required this.value,
     required this.onChanged,
-    this.step = 10,
+    this.min = 1,
     this.max,
+    this.onValidityChanged,
   });
   final double value;
   final ValueChanged<double> onChanged;
-  final double step;
+  final double min;
   final double? max;
-  @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      _btn(
-        Icons.remove,
-        () => onChanged((value - step).clamp(1, max ?? 1e9).toDouble()),
-      ),
-      Container(
-        width: 76,
-        alignment: Alignment.center,
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        margin: const EdgeInsets.symmetric(horizontal: 6),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: HColors.line),
-        ),
-        child: Text(
-          '${value.toStringAsFixed(value == value.roundToDouble() ? 0 : 1)} kg',
-          style: const TextStyle(fontWeight: FontWeight.w700),
-        ),
-      ),
-      _btn(
-        Icons.add,
-        () => onChanged((value + step).clamp(1, max ?? 1e9).toDouble()),
-      ),
-    ],
-  );
+  final ValueChanged<bool>? onValidityChanged;
 
-  Widget _btn(IconData i, VoidCallback f) => InkWell(
-    onTap: f,
-    borderRadius: BorderRadius.circular(8),
-    child: Container(
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: HColors.line),
+  @override
+  Widget build(BuildContext context) => _QtyField(
+    value: value,
+    min: min,
+    max: max,
+    onChanged: onChanged,
+    onValidityChanged: onValidityChanged,
+  );
+}
+
+class _QtyField extends StatefulWidget {
+  const _QtyField({
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.onChanged,
+    required this.onValidityChanged,
+  });
+
+  final double value, min;
+  final double? max;
+  final ValueChanged<double> onChanged;
+  final ValueChanged<bool>? onValidityChanged;
+
+  @override
+  State<_QtyField> createState() => _QtyFieldState();
+}
+
+class _QtyFieldState extends State<_QtyField> {
+  late final TextEditingController _controller = TextEditingController(
+    text: _format(widget.value),
+  );
+  String? _error;
+
+  static String _format(double value) =>
+      value.toStringAsFixed(value == value.roundToDouble() ? 0 : 2);
+
+  @override
+  void didUpdateWidget(covariant _QtyField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.value != widget.value &&
+        double.tryParse(_controller.text) != widget.value) {
+      _controller.value = TextEditingValue(
+        text: _format(widget.value),
+        selection: TextSelection.collapsed(
+          offset: _format(widget.value).length,
+        ),
+      );
+    }
+  }
+
+  void _onChanged(String raw) {
+    final amount = double.tryParse(raw);
+    final valid =
+        amount != null &&
+        amount >= widget.min &&
+        (widget.max == null || amount <= widget.max!);
+    setState(() {
+      _error = valid
+          ? null
+          : amount == null
+          ? 'Enter a quantity'
+          : amount < widget.min
+          ? 'Minimum ${_format(widget.min)} kg'
+          : 'Maximum ${_format(widget.max!)} kg';
+    });
+    widget.onValidityChanged?.call(valid);
+    if (valid) widget.onChanged(amount);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: 144,
+    child: TextField(
+      controller: _controller,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      decoration: InputDecoration(
+        labelText: 'Quantity (kg)',
+        helperText:
+            'Min ${_format(widget.min)}${widget.max == null ? '' : ' • max ${_format(widget.max!)}'} kg',
+        errorText: _error,
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
       ),
-      child: Icon(i, size: 18, color: HColors.forest),
+      onChanged: _onChanged,
     ),
   );
 }

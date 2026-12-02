@@ -12,6 +12,7 @@ class CartLine {
 
 class CartState extends ChangeNotifier {
   final List<CartLine> lines = [];
+  final Set<String> invalidQuantityIds = {};
   DateTime deliveryDate = dayOnly(DateTime.now()).add(const Duration(days: 1));
   String window = deliveryWindows[1];
   bool repeat = false;
@@ -31,23 +32,38 @@ class CartState extends ChangeNotifier {
   bool canAdd(Product p) => lines.isEmpty || supplierId == p.supplierId;
 
   void add(Product p, double qty) {
+    if (p.qtyKg < minimumOrderKg || qty < minimumOrderKg) return;
     final i = lines.indexWhere((l) => l.product.id == p.id);
     if (i >= 0) {
       lines[i].qty = (lines[i].qty + qty)
-          .clamp(1, p.qtyKg > 0 ? p.qtyKg : 100000)
+          .clamp(minimumOrderKg, p.qtyKg)
           .toDouble();
     } else {
-      lines.add(CartLine(p, qty));
+      lines.add(CartLine(p, qty.clamp(minimumOrderKg, p.qtyKg).toDouble()));
     }
+    invalidQuantityIds.remove(p.id);
     notifyListeners();
   }
 
   void setQty(int i, double q) {
-    lines[i].qty = q < 1 ? 1 : q;
+    final line = lines[i];
+    if (q < minimumOrderKg || q > line.product.qtyKg) return;
+    line.qty = q;
+    invalidQuantityIds.remove(line.product.id);
+    notifyListeners();
+  }
+
+  void setQuantityValidity(String productId, bool valid) {
+    if (valid) {
+      invalidQuantityIds.remove(productId);
+    } else {
+      invalidQuantityIds.add(productId);
+    }
     notifyListeners();
   }
 
   void removeAt(int i) {
+    invalidQuantityIds.remove(lines[i].product.id);
     lines.removeAt(i);
     notifyListeners();
   }
@@ -69,6 +85,7 @@ class CartState extends ChangeNotifier {
 
   void clear() {
     lines.clear();
+    invalidQuantityIds.clear();
     repeat = false;
     repeatDays = [1, 4];
     notifyListeners();

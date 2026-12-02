@@ -118,6 +118,16 @@ export async function notifyUser(uid: string, input: NotificationInput): Promise
   }
 }
 
+/** Queues notification work without making the triggering API request wait for FCM. */
+export function notifyUserInBackground(
+  uid: string,
+  input: NotificationInput,
+): void {
+  setImmediate(() => {
+    void notifyUser(uid, input);
+  });
+}
+
 /** Notifies every admin account. Used for verification and payout queues. */
 export async function notifyAdmins(input: NotificationInput): Promise<void> {
   try {
@@ -126,4 +136,11 @@ export async function notifyAdmins(input: NotificationInput): Promise<void> {
   } catch (error) {
     console.error('notifyAdmins failed:', error instanceof Error ? error.message : error);
   }
+}
+
+/** Queues admin notification fan-out independently from the triggering request. */
+export function notifyAdminsInBackground(input: NotificationInput): void {
+  setImmediate(() => {
+    void notifyAdmins(input);
+  });
 }

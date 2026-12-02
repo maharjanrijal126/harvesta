@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/theme.dart';
 import '../../core/utils.dart';
 import '../../core/widgets.dart';
+import '../../core/rating_widgets.dart';
 import '../../models/models.dart';
 import '../../models/sample_data.dart';
 import '../../services/db.dart';
@@ -14,9 +15,8 @@ import 'catalogue_pages.dart';
 import 'order_pages.dart';
 
 class SupplierTile extends StatelessWidget {
-  const SupplierTile(this.s, this.products, {super.key});
+  const SupplierTile(this.s, {super.key});
   final SupplierInfo s;
-  final List<Product> products;
   @override
   Widget build(BuildContext context) => HCard(
     onTap: () => Navigator.of(
@@ -33,14 +33,16 @@ class SupplierTile extends StatelessWidget {
                 style: const TextStyle(fontWeight: FontWeight.w800),
               ),
             ),
-            StatusChip('${s.rating}'),
+            const StatusChip('Verified'),
           ],
         ),
         const SizedBox(height: 2),
         Text(
-          '${s.location} • Verified • ${s.onTime}% on-time',
+          '${s.location} • Registered farmer',
           style: const TextStyle(color: HColors.muted, fontSize: 11.5),
         ),
+        const SizedBox(height: 4),
+        RatingSummary(average: s.ratingAverage, count: s.ratingCount),
         const SizedBox(height: 8),
         Wrap(
           spacing: 6,
@@ -87,51 +89,51 @@ class _SuppliersTabState extends State<SuppliersTab> {
         ),
       ),
       const SizedBox(height: 12),
-      Live<List<Product>>(
-        create: Db.watchProducts,
-        builder: (context, products) {
-          final q = _q.text.trim().toLowerCase();
-          final list = suppliersFrom(products)
-              .where(
-                (s) =>
-                    q.isEmpty ||
-                    s.name.toLowerCase().contains(q) ||
-                    s.location.toLowerCase().contains(q),
-              )
-              .toList();
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Expanded(
-                    child: Text(
-                      'Verified supplier directory',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
+      Live<List<AppUser>>(
+        create: Db.watchUsers,
+        builder: (context, users) => Live<List<Product>>(
+          create: Db.watchProducts,
+          builder: (context, products) {
+            final q = _q.text.trim().toLowerCase();
+            final list = suppliersFrom(users, products)
+                .where(
+                  (s) =>
+                      q.isEmpty ||
+                      s.name.toLowerCase().contains(q) ||
+                      s.location.toLowerCase().contains(q),
+                )
+                .toList();
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Verified supplier directory',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      '${list.length} suppliers',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
                         fontSize: 12,
                       ),
                     ),
-                  ),
-                  Text(
-                    '${list.length} suppliers',
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontSize: 12,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              if (list.isEmpty) const EmptyState('No suppliers found.'),
-              for (final s in list) SupplierTile(s, products),
-              const Text(
-                'Ratings and reliability are historical sample metrics, not live performance data.',
-                style: TextStyle(color: HColors.muted, fontSize: 10.5),
-              ),
-            ],
-          );
-        },
+                  ],
+                ),
+                const SizedBox(height: 8),
+                if (list.isEmpty)
+                  const EmptyState('No verified farmers found.'),
+                for (final s in list) SupplierTile(s),
+              ],
+            );
+          },
+        ),
       ),
     ],
   );
@@ -168,7 +170,7 @@ class SupplierProfilePage extends StatelessWidget {
                     ),
                   ),
                 ),
-                StatusChip('${supplier.rating}'),
+                const StatusChip('Verified'),
               ],
             ),
             const SizedBox(height: 2),
@@ -177,7 +179,13 @@ class SupplierProfilePage extends StatelessWidget {
               style: const TextStyle(color: HColors.muted, fontSize: 12),
             ),
             const SizedBox(height: 8),
-            StatusChip.grey(supplier.location),
+            Live<AppUser?>(
+              create: () => Db.watchUser(supplier.id),
+              builder: (context, farmer) => RatingSummary(
+                average: farmer?.ratingAverage ?? supplier.ratingAverage,
+                count: farmer?.ratingCount ?? supplier.ratingCount,
+              ),
+            ),
           ],
         ),
       ),
@@ -185,28 +193,21 @@ class SupplierProfilePage extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                const Expanded(
-                  child: Text(
-                    'Quality & reliability',
-                    style: TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                ),
-                const StatusChip('Grade A produce'),
-              ],
+            const Text(
+              'Farmer profile',
+              style: TextStyle(fontWeight: FontWeight.w800),
             ),
             const SizedBox(height: 8),
-            KV('On-time supply', '${supplier.onTime}%'),
-            KV('Completed orders', '${supplier.completed}'),
-            const SizedBox(height: 6),
+            KV('Available produce', '${supplier.produce.length}'),
             const Text(
-              'Fresh, sorted produce with batch traceability and quality checks before dispatch.',
+              'Ratings are submitted by businesses after their orders are delivered.',
               style: TextStyle(color: HColors.muted, fontSize: 11.5),
             ),
           ],
         ),
       ),
+      const SectionHeader('Business reviews'),
+      FarmerReviews(farmerId: supplier.id),
       const SectionHeader('Available produce'),
       Live<List<Product>>(
         create: Db.watchProducts,
@@ -235,13 +236,21 @@ class SupplierComparisonPage extends StatefulWidget {
 
 class _SupplierComparisonPageState extends State<SupplierComparisonPage> {
   late double _qty = widget.qty;
+  bool _qtyValid = true;
 
   Future<void> _choose(Product p) async {
-    final q = _qty > p.qtyKg ? p.qtyKg : _qty;
-    final ok = await addToCart(context, p, q);
+    if (!_qtyValid || _qty < p.minOrderKg || _qty > p.qtyKg) {
+      snack(
+        context,
+        'Enter a quantity within this farmer’s minimum and available stock.',
+      );
+      return;
+    }
+    final ok = await addToCart(context, p, _qty);
     if (ok && mounted) {
-      Navigator.of(context)
-          .push(MaterialPageRoute(builder: (_) => const CartPage()));
+      Navigator.of(
+        context,
+      ).push(MaterialPageRoute(builder: (_) => const CartPage()));
     }
   }
 
@@ -253,17 +262,24 @@ class _SupplierComparisonPageState extends State<SupplierComparisonPage> {
       builder: (context, all) {
         final list = all.where((p) => p.name == widget.produce).toList()
           ..sort((a, b) => a.price.compareTo(b.price));
+        final minQty = list.isEmpty
+            ? 1.0
+            : list.map((p) => p.minOrderKg).reduce((a, b) => a < b ? a : b);
+        final maxQty = list.isEmpty
+            ? null
+            : list.map((p) => p.qtyKg).reduce((a, b) => a > b ? a : b);
         Product? best;
         for (final p in list) {
-          if (p.qtyKg >= _qty) {
+          if (p.minOrderKg <= _qty && p.qtyKg >= _qty) {
             best = p;
             break;
           }
         }
         return SubPage(
           title: 'Supplier Comparison',
-          subtitle: 'Compare price, available quantity, quality, location, delivery window and reliability.',
-          bottom: best == null
+          subtitle:
+              'Compare current farmer prices, available stock, minimum orders and delivery details.',
+          bottom: best == null || !_qtyValid
               ? null
               : PrimaryButton(
                   'Choose ${best.supplierName.split(' ').first}',
@@ -284,7 +300,11 @@ class _SupplierComparisonPageState extends State<SupplierComparisonPage> {
                         const SizedBox(height: 6),
                         QtyStepper(
                           value: _qty,
+                          min: minQty,
+                          max: maxQty,
                           onChanged: (v) => setState(() => _qty = v),
+                          onValidityChanged: (valid) =>
+                              setState(() => _qtyValid = valid),
                         ),
                       ],
                     ),
@@ -348,7 +368,9 @@ class _SupplierComparisonPageState extends State<SupplierComparisonPage> {
                       children: [
                         Expanded(child: _cell('Price', '${npr(p.price)} / kg')),
                         Expanded(child: _cell('Available', kgText(p.qtyKg))),
-                        Expanded(child: _cell('Quality', 'Grade ${p.grade}')),
+                        Expanded(
+                          child: _cell('Minimum order', kgText(p.minOrderKg)),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 8),
@@ -360,18 +382,7 @@ class _SupplierComparisonPageState extends State<SupplierComparisonPage> {
                             '${dShort(cart.deliveryDate)} • ${cart.window}',
                           ),
                         ),
-                        Expanded(
-                          child: _cell(
-                            'Reliability',
-                            '${metaFor(p.supplierId).onTime}% on time',
-                          ),
-                        ),
-                        Expanded(
-                          child: _cell(
-                            'Rating',
-                            '${metaFor(p.supplierId).rating}',
-                          ),
-                        ),
+                        Expanded(child: _cell('Quality', 'Grade ${p.grade}')),
                       ],
                     ),
                     if (p.id == best?.id)
@@ -380,7 +391,7 @@ class _SupplierComparisonPageState extends State<SupplierComparisonPage> {
                         child: Row(
                           children: [
                             Text(
-                              'Recommended for ${_qty.round()} kg',
+                              'Recommended for ${kgText(_qty)}',
                               style: const TextStyle(
                                 color: HColors.forest,
                                 fontWeight: FontWeight.w700,

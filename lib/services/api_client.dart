@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:async';
+import 'dart:io';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
@@ -26,14 +28,61 @@ class ApiClient {
 
   Future<http.Response> post(String path, {Map<String, dynamic>? body}) async {
     final token = await _idToken();
-    return _client.post(
-      Uri.parse('${ApiConfig.baseUrl}$path'),
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $token',
-      },
-      body: body == null ? null : jsonEncode(body),
-    );
+    try {
+      return await _client
+          .post(
+            Uri.parse('${ApiConfig.baseUrl}$path'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: body == null ? null : jsonEncode(body),
+          )
+          .timeout(const Duration(seconds: 20));
+    } on TimeoutException {
+      throw ApiRequestException(
+        'The API at ${ApiConfig.baseUrl} did not respond within 20 seconds. '
+        'Check that the server is running and this device can reach that address. '
+        'The request may have completed on the server; refresh the order list before retrying.',
+      );
+    } on SocketException catch (error) {
+      throw ApiRequestException(
+        'Could not connect to ${ApiConfig.baseUrl}: ${error.message}. '
+        'For a physical phone, configure API_BASE_URL to your computer’s LAN address.',
+      );
+    } on http.ClientException catch (error) {
+      throw ApiRequestException(
+        'Could not reach ${ApiConfig.baseUrl}: ${error.message}. '
+        'Check the API server and Android device network configuration.',
+      );
+    }
+  }
+
+  Future<http.Response> get(String path) async {
+    final token = await _idToken();
+    try {
+      return await _client
+          .get(
+            Uri.parse('${ApiConfig.baseUrl}$path'),
+            headers: {'Authorization': 'Bearer $token'},
+          )
+          .timeout(const Duration(seconds: 20));
+    } on TimeoutException {
+      throw ApiRequestException(
+        'The API at ${ApiConfig.baseUrl} did not respond within 20 seconds. '
+        'Check that the server is running and this device can reach that address.',
+      );
+    } on SocketException catch (error) {
+      throw ApiRequestException(
+        'Could not connect to ${ApiConfig.baseUrl}: ${error.message}. '
+        'For a physical phone, configure API_BASE_URL to your computer’s LAN address.',
+      );
+    } on http.ClientException catch (error) {
+      throw ApiRequestException(
+        'Could not reach ${ApiConfig.baseUrl}: ${error.message}. '
+        'Check the API server and Android device network configuration.',
+      );
+    }
   }
 
   /// Parses a JSON response, throwing [ApiException] on non-2xx.
@@ -44,7 +93,10 @@ class ApiClient {
     throw ApiException(res.statusCode, res.body);
   }
 
-  Future<Map<String, dynamic>> postJson(String path, {Map<String, dynamic>? body}) async {
+  Future<Map<String, dynamic>> postJson(
+    String path, {
+    Map<String, dynamic>? body,
+  }) async {
     var response = await post(path, body: body);
     if (response.statusCode == 401) {
       // Refresh a cached Firebase ID token if the API reports it as expired
@@ -53,6 +105,18 @@ class ApiClient {
       if (user != null) {
         await user.getIdToken(true);
         response = await post(path, body: body);
+      }
+    }
+    return _parse(response);
+  }
+
+  Future<Map<String, dynamic>> getJson(String path) async {
+    var response = await get(path);
+    if (response.statusCode == 401) {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user != null) {
+        await user.getIdToken(true);
+        response = await get(path);
       }
     }
     return _parse(response);
@@ -67,4 +131,12 @@ class ApiException implements Exception {
   ApiException(this.statusCode, this.body);
   @override
   String toString() => 'ApiException $statusCode: $body';
+}
+
+class ApiRequestException implements Exception {
+  const ApiRequestException(this.message);
+  final String message;
+
+  @override
+  String toString() => message;
 }

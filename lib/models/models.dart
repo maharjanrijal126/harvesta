@@ -32,6 +32,8 @@ class AppUser {
     this.farmInfo = '',
     this.verificationStatus = 'none',
     this.address = '',
+    this.ratingAverage = 0,
+    this.ratingCount = 0,
     this.prefs = const {},
   });
 
@@ -47,6 +49,8 @@ class AppUser {
       farmInfo,
       verificationStatus,
       address;
+  final double ratingAverage;
+  final int ratingCount;
   final Map<String, dynamic> prefs;
 
   bool get isVerified => verificationStatus == 'verified';
@@ -88,6 +92,8 @@ class AppUser {
       farmInfo: (m['farmInfo'] ?? '') as String,
       verificationStatus: (m['verificationStatus'] ?? 'none') as String,
       address: (m['address'] ?? '') as String,
+      ratingAverage: toD(m['ratingAverage']),
+      ratingCount: toD(m['ratingCount']).round(),
       prefs: Map<String, dynamic>.from((m['prefs'] ?? {}) as Map),
     );
   }
@@ -104,6 +110,8 @@ class AppUser {
     'farmInfo': farmInfo,
     'verificationStatus': verificationStatus,
     'address': address,
+    'ratingAverage': ratingAverage,
+    'ratingCount': ratingCount,
     'prefs': defaultPrefs,
     'createdAt': FieldValue.serverTimestamp(),
   };
@@ -118,6 +126,7 @@ class Product {
     required this.category,
     required this.price,
     required this.qtyKg,
+    this.minOrderKg = minimumOrderKg,
     required this.supplierId,
     required this.supplierName,
     required this.location,
@@ -136,7 +145,7 @@ class Product {
       supplierName,
       location,
       status;
-  final double price, qtyKg;
+  final double price, qtyKg, minOrderKg;
   final DateTime harvestDate;
   final DateTime? collectionDate;
   final bool verified, sample;
@@ -148,6 +157,7 @@ class Product {
     category: (m['category'] ?? 'Fresh') as String,
     price: toD(m['price']),
     qtyKg: toD(m['qtyKg']),
+    minOrderKg: minimumOrderKg,
     supplierId: (m['supplierId'] ?? '') as String,
     supplierName: (m['supplierName'] ?? '') as String,
     location: (m['location'] ?? '') as String,
@@ -165,6 +175,7 @@ class Product {
     'category': category,
     'price': price,
     'qtyKg': qtyKg,
+    'minOrderKg': minOrderKg,
     'supplierId': supplierId,
     'supplierName': supplierName,
     'location': location,
@@ -181,15 +192,44 @@ class SupplierInfo {
     required this.id,
     required this.name,
     required this.location,
-    required this.rating,
-    required this.onTime,
-    required this.completed,
     required this.produce,
+    this.ratingAverage = 0,
+    this.ratingCount = 0,
   });
   final String id, name, location;
-  final double rating;
-  final int onTime, completed;
   final List<String> produce;
+  final double ratingAverage;
+  final int ratingCount;
+}
+
+class FarmerReview {
+  const FarmerReview({
+    required this.id,
+    required this.businessName,
+    required this.rating,
+    required this.comment,
+    required this.createdAt,
+  });
+
+  final String id, businessName, comment;
+  final int rating;
+  final DateTime createdAt;
+
+  factory FarmerReview.fromMap(Map<String, dynamic> map) {
+    final rawDate = map['createdAt'];
+    final createdAt = rawDate is Timestamp
+        ? rawDate.toDate()
+        : rawDate is String
+        ? DateTime.tryParse(rawDate) ?? DateTime.now()
+        : DateTime.now();
+    return FarmerReview(
+      id: (map['id'] ?? '') as String,
+      businessName: (map['businessName'] ?? 'Business') as String,
+      rating: toD(map['rating']).round(),
+      comment: (map['comment'] ?? '') as String,
+      createdAt: createdAt,
+    );
+  }
 }
 
 class OrderItem {
@@ -239,7 +279,10 @@ class HOrder {
     required this.address,
     required this.payment,
     this.status = 'pending',
+    this.paymentStatus = 'unpaid',
     this.recurring = false,
+    this.reviewRating,
+    this.reviewComment = '',
     DateTime? createdAt,
   }) : createdAt = createdAt ?? DateTime.now();
 
@@ -252,7 +295,10 @@ class HOrder {
       window,
       address,
       payment,
-      status;
+      status,
+      paymentStatus;
+  final int? reviewRating;
+  final String reviewComment;
   final List<OrderItem> items;
   final double subtotal, fees, total;
   final DateTime deliveryDate, createdAt;
@@ -261,6 +307,39 @@ class HOrder {
   bool get isActive =>
       status == 'pending' || status == 'confirmed' || status == 'collected';
   double get totalKg => items.fold(0.0, (a, b) => a + b.qtyKg);
+
+  HOrder copyWith({
+    String? id,
+    String? supplierName,
+    String? paymentStatus,
+    List<OrderItem>? items,
+    double? subtotal,
+    double? fees,
+    double? total,
+    int? reviewRating,
+    String? reviewComment,
+  }) => HOrder(
+    id: id ?? this.id,
+    number: number,
+    businessId: businessId,
+    businessName: businessName,
+    supplierId: supplierId,
+    supplierName: supplierName ?? this.supplierName,
+    items: items ?? this.items,
+    subtotal: subtotal ?? this.subtotal,
+    fees: fees ?? this.fees,
+    total: total ?? this.total,
+    deliveryDate: deliveryDate,
+    window: window,
+    address: address,
+    payment: payment,
+    status: status,
+    paymentStatus: paymentStatus ?? this.paymentStatus,
+    recurring: recurring,
+    reviewRating: reviewRating ?? this.reviewRating,
+    reviewComment: reviewComment ?? this.reviewComment,
+    createdAt: createdAt,
+  );
 
   String get statusLabel {
     switch (status) {
@@ -300,7 +379,12 @@ class HOrder {
     address: (m['address'] ?? '') as String,
     payment: (m['payment'] ?? 'Cash on delivery') as String,
     status: (m['status'] ?? 'pending') as String,
+    paymentStatus: (m['paymentStatus'] ?? 'unpaid') as String,
     recurring: (m['recurring'] ?? false) == true,
+    reviewRating: m['reviewRating'] is num
+        ? (m['reviewRating'] as num).round()
+        : null,
+    reviewComment: (m['reviewComment'] ?? '') as String,
     createdAt: _dt(m['createdAt']),
   );
 
@@ -319,7 +403,10 @@ class HOrder {
     'address': address,
     'payment': payment,
     'status': status,
+    'paymentStatus': paymentStatus,
     'recurring': recurring,
+    if (reviewRating != null) 'reviewRating': reviewRating,
+    if (reviewRating != null) 'reviewComment': reviewComment,
     'createdAt': FieldValue.serverTimestamp(),
   };
 }
@@ -437,7 +524,9 @@ class AppNotification {
   final DateTime createdAt;
   final Map<String, String> data;
 
-  factory AppNotification.fromDoc(QueryDocumentSnapshot<Map<String, dynamic>> d) {
+  factory AppNotification.fromDoc(
+    QueryDocumentSnapshot<Map<String, dynamic>> d,
+  ) {
     final m = d.data();
     final rawData = (m['data'] ?? {}) as Map;
     return AppNotification(

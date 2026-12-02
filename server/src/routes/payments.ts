@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { requireAuth, AuthedRequest } from '../auth';
-import { setOrderStatus, getOrder, createPaymentBooking, getPaymentBooking, updatePaymentBookingStatus, getPaymentBookingByBookingId } from '../services/firestore';
-import { notifyUser } from '../services/notification_service';
+import { getOrder, createPaymentBooking, getPaymentBooking, updatePaymentBookingStatus, getPaymentBookingByBookingId, setOrderPaymentStatus } from '../services/firestore';
+import { notifyUserInBackground } from '../services/notification_service';
 import {
   bookEsewaPayment,
   checkEsewaStatus,
@@ -12,23 +12,29 @@ import {
 const router = Router();
 
 /** Notifies both parties that an order's payment has been received. */
-async function notifyOrderPaid(orderId: string): Promise<void> {
+function notifyOrderPaid(orderId: string): void {
+  setImmediate(() => {
+    void notifyOrderPaidNow(orderId).catch((error) => {
+      console.error('Could not queue payment notifications:', error);
+    });
+  });
+}
+
+async function notifyOrderPaidNow(orderId: string): Promise<void> {
   const order = await getOrder(orderId);
   if (!order) return;
   const data = { orderId, type: 'order', status: 'paid' };
   const businessId = order.businessId as string | undefined;
   const supplierId = order.supplierId as string | undefined;
   const targets = [businessId, supplierId].filter((v): v is string => Boolean(v));
-  await Promise.all(
-    targets.map((uid) =>
-      notifyUser(uid, {
-        title: 'Payment received',
-        body: `Payment for order #${(order.number as string | undefined) ?? orderId} was successful.`,
-        data,
-        category: 'orders',
-      }),
-    ),
-  );
+  for (const uid of targets) {
+    notifyUserInBackground(uid, {
+      title: 'Payment received',
+      body: `Payment for order #${(order.number as string | undefined) ?? orderId} was successful.`,
+      data,
+      category: 'orders',
+    });
+  }
 }
 
 const initiateSchema = z.object({
@@ -58,6 +64,18 @@ router.post('/initiate', requireAuth, async (req: AuthedRequest, res) => {
   const order = await getOrder(orderId);
   if (!order) {
     res.status(404).json({ error: 'order not found' });
+    return;
+  }
+  if (order.businessId !== req.uid) {
+    res.status(403).json({ error: 'not your order' });
+    return;
+  }
+  if (order.payment !== 'eSewa') {
+    res.status(400).json({ error: 'order is not set to eSewa payment' });
+    return;
+  }
+  if (order.status !== 'confirmed') {
+    res.status(409).json({ error: 'supplier must accept the order before payment' });
     return;
   }
 
@@ -125,6 +143,16 @@ router.post('/status', requireAuth, async (req: AuthedRequest, res) => {
   }
   const { orderId } = parse.data;
 
+  const order = await getOrder(orderId);
+  if (!order) {
+    res.status(404).json({ error: 'order not found' });
+    return;
+  }
+  if (order.businessId !== req.uid) {
+    res.status(403).json({ error: 'not your order' });
+    return;
+  }
+
   const booking = await getPaymentBooking(orderId);
   if (!booking) {
     res.status(404).json({ error: 'payment booking not found' });
@@ -145,16 +173,18 @@ router.post('/status', requireAuth, async (req: AuthedRequest, res) => {
       accessKey,
     });
 
-    // Sync order status if eSewa reports SUCCESS and order not yet paid.
     if (status.status === 'SUCCESS') {
-      const order = await getOrder(orderId);
-      if (order && typeof order.status === 'string' && order.status !== 'paid') {
-        await setOrderStatus(orderId, 'paid');
+      const transitioned = await setOrderPaymentStatus(orderId, 'paid');
+      if (transitioned) {
+        await notifyOrderPaid(orderId);
       }
       await updatePaymentBookingStatus(orderId, 'SUCCESS');
-      await notifyOrderPaid(orderId);
     } else if (['FAILED', 'CANCELED', 'REVERTED'].includes(status.status)) {
       await updatePaymentBookingStatus(orderId, status.status);
+      await setOrderPaymentStatus(
+        orderId,
+        status.status === 'FAILED' ? 'failed' : 'cancelled',
+      );
     }
 
     res.json({ ok: true, orderId, bookingId: booking.bookingId, status: status.status, transactionId: status.transactionId, referenceCode: status.referenceCode });
@@ -209,11 +239,15 @@ router.post('/webhook/esewa', async (req, res) => {
 
   try {
     if (status === 'SUCCESS') {
-      const order = await getOrder(orderId);
-      if (order && typeof order.status === 'string' && order.status !== 'paid') {
-        await setOrderStatus(orderId, 'paid');
+      const transitioned = await setOrderPaymentStatus(orderId, 'paid');
+      if (transitioned) {
+        await notifyOrderPaid(orderId);
       }
-      await notifyOrderPaid(orderId);
+    } else if (status === 'FAILED' || status === 'CANCELED' || status === 'REVERTED') {
+      await setOrderPaymentStatus(
+        orderId,
+        status === 'FAILED' ? 'failed' : 'cancelled',
+      );
     }
     await updatePaymentBookingStatus(orderId, status as 'BOOKED' | 'SUCCESS' | 'PENDING' | 'FAILED' | 'CANCELED' | 'REVERTED');
     res.status(200).json({ ok: true, orderId, bookingId, status, referenceCode });

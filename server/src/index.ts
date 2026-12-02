@@ -36,6 +36,12 @@ app.get('/health', (req: Request, res: Response) => {
   res.json({ ok: true, service: 'harvesta-api', time: new Date().toISOString() });
 });
 
+app.get('/payment/success', (_req: Request, res: Response) => {
+  res.type('html').send(
+    '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Payment update</title></head><body style="font-family: sans-serif; max-width: 36rem; margin: 4rem auto; padding: 1rem;"><h1>Return to Harvesta</h1><p>Your eSewa payment is being verified. Return to the Harvesta app and check your order status.</p></body></html>',
+  );
+});
+
 async function startServer(): Promise<void> {
   try {
     // Route modules import firestore.ts, which creates a Firestore client as
@@ -43,7 +49,7 @@ async function startServer(): Promise<void> {
     initAdmin();
     console.log('Firebase Admin SDK initialized');
 
-    const [healthRouter, verifyRouter, adminVerifyRouter, payoutsRouter, paymentsRouter, notificationsRouter, devicesRouter] =
+    const [healthRouter, verifyRouter, adminVerifyRouter, payoutsRouter, paymentsRouter, notificationsRouter, devicesRouter, ordersRouter, reviewsRouter] =
       await Promise.all([
         import('./routes/health'),
         import('./routes/verify'),
@@ -52,6 +58,8 @@ async function startServer(): Promise<void> {
         import('./routes/payments'),
         import('./routes/notifications'),
         import('./routes/devices'),
+        import('./routes/orders'),
+        import('./routes/reviews'),
       ]).then((modules) => modules.map((module) => module.default));
 
     app.use('/verify', verifyRouter);
@@ -60,6 +68,8 @@ async function startServer(): Promise<void> {
     app.use('/payments', paymentsRouter);
     app.use('/notifications', notificationsRouter);
     app.use('/devices', devicesRouter);
+    app.use('/orders', ordersRouter);
+    app.use('/reviews', reviewsRouter);
     app.use(healthRouter);
 
     app.use((_req: Request, res: Response) => {
@@ -78,7 +88,7 @@ async function startServer(): Promise<void> {
     });
   } catch (e) {
     console.error('Failed to start Harvesta API:', e);
-    process.exitCode = 1;
+    process.exit(1);
   }
 }
 
