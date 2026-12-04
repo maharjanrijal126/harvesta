@@ -1,11 +1,8 @@
 import express, { Application, NextFunction, Request, Response } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import dotenv from 'dotenv';
 import { config } from './config';
 import { initAdmin } from './auth';
-
-dotenv.config();
 
 const app: Application = express();
 
@@ -83,8 +80,8 @@ async function startServer(): Promise<void> {
       },
     );
 
-    app.listen(config.port, () => {
-      console.log(`Harvesta API listening on port ${config.port}`);
+    app.listen(config.port, '0.0.0.0', () => {
+      console.log(`Harvesta API listening on 0.0.0.0:${config.port}`);
     });
   } catch (e) {
     console.error('Failed to start Harvesta API:', e);

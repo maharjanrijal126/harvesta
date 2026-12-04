@@ -1,12 +1,10 @@
 import dotenv from 'dotenv';
 import path from 'node:path';
-dotenv.config();
+import fs from 'node:fs';
 
-function required(name: string): string {
-  const v = process.env[name];
-  if (!v) throw new Error(`Missing required env: ${name}`);
-  return v;
-}
+const serverDirectory = path.resolve(__dirname, '..');
+
+dotenv.config({ path: path.join(serverDirectory, '.env') });
 
 export const config = {
   port: Number(process.env.PORT ?? 8080),
@@ -29,16 +27,28 @@ export const config = {
 
 export function loadServiceAccount(): object {
   if (config.firebaseServiceAccountJson) {
-    return JSON.parse(config.firebaseServiceAccountJson);
+    try {
+      return JSON.parse(config.firebaseServiceAccountJson);
+    } catch (error) {
+      throw new Error(
+        `FIREBASE_SERVICE_ACCOUNT contains invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
   if (config.firebaseServiceAccountPath) {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const serviceAccountPath = path.resolve(
-      __dirname,
-      '..',
-      config.firebaseServiceAccountPath,
-    );
-    return require(serviceAccountPath);
+    const serviceAccountPath = path.isAbsolute(config.firebaseServiceAccountPath)
+      ? config.firebaseServiceAccountPath
+      : path.resolve(serverDirectory, config.firebaseServiceAccountPath);
+    if (!fs.existsSync(serviceAccountPath)) {
+      throw new Error(`Firebase service account file not found: ${serviceAccountPath}`);
+    }
+    try {
+      return JSON.parse(fs.readFileSync(serviceAccountPath, 'utf8'));
+    } catch (error) {
+      throw new Error(
+        `Failed to read Firebase service account file ${serviceAccountPath}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
   throw new Error(
     'Set FIREBASE_SERVICE_ACCOUNT (JSON) or FIREBASE_SERVICE_ACCOUNT_PATH before starting the server',
