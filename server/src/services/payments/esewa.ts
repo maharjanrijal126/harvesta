@@ -214,7 +214,12 @@ export function verifyEsewaCallbackSignature(
   }
 
   const expected = generateSignature(accessKey, signedFieldNames, fields);
-  return crypto.timingSafeEqual(Buffer.from(String(signature)), Buffer.from(expected));
+  const actualBytes = Buffer.from(String(signature));
+  const expectedBytes = Buffer.from(expected);
+  return (
+    actualBytes.length === expectedBytes.length &&
+    crypto.timingSafeEqual(actualBytes, expectedBytes)
+  );
 }
 
 export function extractEsewaOrderIdFromCallback(params: Record<string, string | string[] | undefined>): string | null {

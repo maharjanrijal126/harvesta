@@ -21,14 +21,35 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#039;');
 }
 
-router.get('/esewa-test/checkout', (req, res) => {
+router.get('/esewa-test/checkout', async (req, res) => {
   const orderId = typeof req.query.orderId === 'string' ? req.query.orderId : '';
-  const amount = Number(req.query.amount);
-  if (!orderId || !Number.isFinite(amount) || amount <= 0) {
+  const bookingId =
+    typeof req.query.bookingId === 'string' ? req.query.bookingId : '';
+  if (!orderId || !bookingId) {
     res.status(400).send('Invalid eSewa test checkout');
     return;
   }
 
+  let booking;
+  try {
+    booking = await getPaymentBookingByBookingId(bookingId);
+  } catch (error) {
+    console.error('Could not load eSewa test booking:', error);
+    res.status(500).send('Could not load eSewa test checkout');
+    return;
+  }
+  if (!booking || booking.orderId !== orderId || booking.amount <= 0) {
+    res.status(404).send('eSewa test payment booking not found');
+    return;
+  }
+  if (booking.status === 'SUCCESS') {
+    res.type('html').send(
+      '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Payment successful</title></head><body style="font-family:sans-serif;text-align:center;padding:48px 16px"><h1>Payment successful</h1><p>Your eSewa payment has been verified. Return to Harvesta to view your order.</p></body></html>',
+    );
+    return;
+  }
+
+  const amount = booking.amount;
   const productCode = process.env.ESEWA_TEST_PRODUCT_CODE?.trim() || 'EPAYTEST';
   const secret = process.env.ESEWA_TEST_SECRET?.trim() || '';
   if (!secret) {
@@ -36,14 +57,14 @@ router.get('/esewa-test/checkout', (req, res) => {
     return;
   }
 
-  const transactionUuid = `HV-${orderId}-${Date.now()}`.replace(/[^A-Za-z0-9-]/g, '-');
+  const transactionUuid = booking.bookingId;
   const totalAmount = amount.toFixed(2);
   const signedFieldNames = 'total_amount,transaction_uuid,product_code';
   const message = `total_amount=${totalAmount},transaction_uuid=${transactionUuid},product_code=${productCode}`;
   const signature = crypto.createHmac('sha256', secret).update(message).digest('base64');
   const publicBaseUrl =
     process.env.ESEWA_PUBLIC_BASE_URL?.trim() || `http://192.168.1.6:8080`;
-  const successUrl = `${publicBaseUrl}/payment/success`;
+  const successUrl = `${publicBaseUrl}/payments/esewa-test/success`;
   const failureUrl = `${publicBaseUrl}/payments/esewa-test/failure`;
 
   res.setHeader(
@@ -79,6 +100,73 @@ router.get('/esewa-test/checkout', (req, res) => {
 
 router.get('/esewa-test/failure', (_req, res) => {
   res.type('html').send('<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Payment failed</title></head><body style="font-family:sans-serif;text-align:center;padding:48px 16px"><h1>eSewa UAT payment failed or was cancelled</h1><p>Return to Harvesta and check the order status.</p></body></html>');
+});
+
+router.get('/esewa-test/success', async (req, res) => {
+  const encodedData = typeof req.query.data === 'string' ? req.query.data : '';
+  const secret = process.env.ESEWA_TEST_SECRET?.trim() || '';
+  if (!encodedData || !secret) {
+    res.status(400).send('Payment could not be verified');
+    return;
+  }
+
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(Buffer.from(encodedData, 'base64').toString('utf8'));
+  } catch {
+    res.status(400).send('Payment could not be verified');
+    return;
+  }
+
+  const parsed = z.record(z.string()).safeParse(decoded);
+  if (
+    !parsed.success ||
+    !parsed.data.transaction_uuid ||
+    !parsed.data.product_code ||
+    !parsed.data.total_amount ||
+    !parsed.data.status ||
+    !parsed.data.signed_field_names ||
+    !parsed.data.signature ||
+    !verifyEsewaCallbackSignature(secret, parsed.data)
+  ) {
+    res.status(400).send('Payment could not be verified');
+    return;
+  }
+
+  if (
+    parsed.data.status !== 'COMPLETE' ||
+    parsed.data.product_code !==
+      (process.env.ESEWA_TEST_PRODUCT_CODE?.trim() || 'EPAYTEST')
+  ) {
+    res.status(400).send('eSewa did not confirm this payment');
+    return;
+  }
+
+  try {
+    const booking = await getPaymentBookingByBookingId(
+      parsed.data.transaction_uuid,
+    );
+    const amount = Number(parsed.data.total_amount);
+    if (
+      !booking ||
+      !Number.isFinite(amount) ||
+      amount.toFixed(2) !== booking.amount.toFixed(2)
+    ) {
+      res.status(400).send('Payment could not be matched to an order');
+      return;
+    }
+
+    const transitioned = await setOrderPaymentStatus(booking.orderId, 'paid');
+    await updatePaymentBookingStatus(booking.orderId, 'SUCCESS');
+    if (transitioned) notifyOrderPaid(booking.orderId);
+
+    res.type('html').send(
+      `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Payment successful</title></head><body style="font-family:sans-serif;text-align:center;padding:48px 16px"><h1>Payment successful</h1><p>Your eSewa payment for order ${escapeHtml(booking.orderId)} has been verified. Return to Harvesta to view your order.</p></body></html>`,
+    );
+  } catch (error) {
+    console.error('Could not verify eSewa test payment:', error);
+    res.status(500).send('Payment was received but could not be confirmed right now');
+  }
 });
 
 /** Notifies both parties that an order's payment has been received. */
@@ -154,7 +242,7 @@ router.post('/initiate', requireAuth, async (req: AuthedRequest, res) => {
     const transactionUuid = `HV-${orderId}-${Date.now()}`.replace(/[^A-Za-z0-9-]/g, '-');
     const publicBaseUrl =
       process.env.ESEWA_PUBLIC_BASE_URL?.trim() || 'http://192.168.1.6:8080';
-    const deeplink = `${publicBaseUrl}/payments/esewa-test/checkout?orderId=${encodeURIComponent(orderId)}&amount=${encodeURIComponent(total.toFixed(2))}`;
+    const deeplink = `${publicBaseUrl}/payments/esewa-test/checkout?orderId=${encodeURIComponent(orderId)}&bookingId=${encodeURIComponent(transactionUuid)}`;
     await createPaymentBooking(orderId, transactionUuid, transactionUuid, deeplink, total);
     res.json({
       ok: true,
@@ -245,6 +333,16 @@ router.post('/status', requireAuth, async (req: AuthedRequest, res) => {
   const booking = await getPaymentBooking(orderId);
   if (!booking) {
     res.status(404).json({ error: 'payment booking not found' });
+    return;
+  }
+
+  if ((process.env.ESEWA_ENV?.trim().toLowerCase() || 'sandbox') === 'sandbox') {
+    res.json({
+      ok: true,
+      orderId,
+      bookingId: booking.bookingId,
+      status: booking.status === 'SUCCESS' ? 'SUCCESS' : 'PENDING',
+    });
     return;
   }
 
