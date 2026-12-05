@@ -916,3 +916,199 @@ class _AdminSettingsState extends State<AdminSettings> {
     },
   );
 }
+
+// ====================================================================== payouts
+class AdminPayouts extends StatefulWidget {
+  const AdminPayouts({super.key});
+
+  @override
+  State<AdminPayouts> createState() => _AdminPayoutsState();
+}
+
+class _AdminPayoutsState extends State<AdminPayouts> {
+  List<PayoutRequest> _payouts = const [];
+  bool _loading = true;
+  String? _error;
+  String? _updatingId;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    try {
+      final res = await ApiClient.instance.getJson('/payouts/admin');
+      final list = ((res['payouts'] as List?) ?? const [])
+          .map((e) => PayoutRequest.fromMap(Map<String, dynamic>.from(e as Map)))
+          .toList();
+      if (!mounted) return;
+      setState(() {
+        _payouts = list;
+        _loading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = error.toString();
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _setStatus(PayoutRequest payout, String status) async {
+    setState(() => _updatingId = payout.id);
+    try {
+      await ApiClient.instance.postJson(
+        '/payouts/status',
+        body: {'payoutRequestId': payout.id, 'status': status},
+      );
+      if (mounted) {
+        snack(context, 'Payout marked as $status.');
+      }
+      await _load();
+    } catch (error) {
+      if (mounted) {
+        snack(context, 'Could not update payout: $error');
+      }
+    } finally {
+      if (mounted) setState(() => _updatingId = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading && _payouts.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_error != null && _payouts.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Could not load payout requests:\n$_error',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: HColors.danger, fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              PrimaryButton('Retry', _load),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final pending = _payouts.where((p) => p.isActive).toList();
+    final paidTotal = _payouts
+        .where((p) => p.status == 'paid')
+        .fold(0.0, (sum, p) => sum + p.amount);
+
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: _page([
+        Row(
+          children: [
+            _stat(
+              'Open requests',
+              '${pending.length}',
+              npr(pending.fold(0.0, (s, p) => s + p.amount)),
+            ),
+            _stat(
+              'Total paid out',
+              npr(paidTotal),
+              '${_payouts.where((p) => p.status == 'paid').length} payouts',
+            ),
+          ],
+        ),
+        if (_payouts.isEmpty)
+          const EmptyState(
+            'No farmer payout requests yet.',
+            icon: Icons.account_balance_wallet_outlined,
+          ),
+        for (final p in _payouts)
+          HCard(
+            accent: p.status == 'paid'
+                ? HColors.forest
+                : (p.status == 'rejected' ? HColors.danger : HColors.orange),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            p.farmName.isNotEmpty
+                                ? p.farmName
+                                : (p.farmerName.isNotEmpty
+                                      ? p.farmerName
+                                      : p.farmerId),
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                          if (p.farmerName.isNotEmpty)
+                            Text(
+                              '${p.farmerName}${p.farmerPhone.isNotEmpty ? ' • ${p.farmerPhone}' : ''}',
+                              style: const TextStyle(
+                                color: HColors.muted,
+                                fontSize: 12,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    StatusChip(p.status),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                KV('Amount', npr(p.amount), bold: true),
+                KV('Requested', dShort(p.createdAt)),
+                if (p.isActive) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      if (p.status == 'requested')
+                        OutlinedButton(
+                          onPressed: _updatingId == p.id
+                              ? null
+                              : () => _setStatus(p, 'approved'),
+                          child: const Text('Approve'),
+                        ),
+                      FilledButton(
+                        onPressed: _updatingId == p.id
+                            ? null
+                            : () => _setStatus(p, 'paid'),
+                        child: const Text('Mark paid'),
+                      ),
+                      TextButton(
+                        onPressed: _updatingId == p.id
+                            ? null
+                            : () => _setStatus(p, 'rejected'),
+                        style: TextButton.styleFrom(
+                          foregroundColor: HColors.danger,
+                        ),
+                        child: const Text('Reject'),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+      ]),
+    );
+  }
+}

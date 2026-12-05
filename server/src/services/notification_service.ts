@@ -87,7 +87,14 @@ export async function notifyUser(uid: string, input: NotificationInput): Promise
       tokens,
       notification: { title: input.title, body: input.body },
       data: { category, ...(input.data ?? {}) },
-      android: { priority: 'high' },
+      android: {
+        priority: 'high',
+        notification: {
+          channelId: 'harvesta_alerts',
+          icon: 'ic_stat_harvesta',
+          color: '#2E7D32',
+        },
+      },
       apns: { payload: { aps: { sound: 'default' } } },
     };
 

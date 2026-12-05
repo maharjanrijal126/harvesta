@@ -13,7 +13,7 @@ class AdminShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => DefaultTabController(
-    length: 8,
+    length: 9,
     child: Scaffold(
       appBar: AppBar(
         backgroundColor: HColors.forest,
@@ -61,6 +61,7 @@ class AdminShell extends StatelessWidget {
           tabs: [
             Tab(text: 'Overview'),
             Tab(text: 'Verification'),
+            Tab(text: 'Payouts'),
             Tab(text: 'Supply'),
             Tab(text: 'Order Aggregation'),
             Tab(text: 'Reports'),
@@ -74,6 +75,7 @@ class AdminShell extends StatelessWidget {
         children: [
           AdminOverview(),
           AdminVerification(),
+          AdminPayouts(),
           AdminSupply(),
           AdminAggregation(),
           AdminReports(),

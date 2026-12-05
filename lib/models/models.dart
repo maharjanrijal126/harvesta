@@ -540,3 +540,66 @@ class AppNotification {
     );
   }
 }
+
+/// status: requested | approved | paid | rejected
+class PayoutRequest {
+  const PayoutRequest({
+    required this.id,
+    required this.farmerId,
+    required this.amount,
+    required this.status,
+    required this.createdAt,
+    this.farmerName = '',
+    this.farmName = '',
+    this.farmerPhone = '',
+  });
+
+  final String id, farmerId, status, farmerName, farmName, farmerPhone;
+  final double amount;
+  final DateTime createdAt;
+
+  bool get isActive => status == 'requested' || status == 'approved';
+
+  factory PayoutRequest.fromMap(Map<String, dynamic> m) {
+    final rawDate = m['createdAt'];
+    final createdAt = rawDate is String
+        ? (DateTime.tryParse(rawDate)?.toLocal() ?? DateTime.now())
+        : _dt(rawDate);
+    return PayoutRequest(
+      id: (m['id'] ?? '') as String,
+      farmerId: (m['farmerId'] ?? '') as String,
+      amount: toD(m['amount']),
+      status: (m['status'] ?? 'requested') as String,
+      createdAt: createdAt,
+      farmerName: (m['farmerName'] ?? '') as String,
+      farmName: (m['farmName'] ?? '') as String,
+      farmerPhone: (m['farmerPhone'] ?? '') as String,
+    );
+  }
+}
+
+class FarmerPayoutSummary {
+  const FarmerPayoutSummary({
+    required this.gross,
+    required this.fee,
+    required this.earned,
+    required this.reserved,
+    required this.available,
+    required this.payouts,
+  });
+
+  final double gross, fee, earned, reserved, available;
+  final List<PayoutRequest> payouts;
+
+  factory FarmerPayoutSummary.fromMap(Map<String, dynamic> m) =>
+      FarmerPayoutSummary(
+        gross: toD(m['gross']),
+        fee: toD(m['fee']),
+        earned: toD(m['earned']),
+        reserved: toD(m['reserved']),
+        available: toD(m['available']),
+        payouts: ((m['payouts'] as List?) ?? const [])
+            .map((e) => PayoutRequest.fromMap(Map<String, dynamic>.from(e as Map)))
+            .toList(),
+      );
+}

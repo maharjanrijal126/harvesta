@@ -899,120 +899,279 @@ class MarketPricesTab extends StatelessWidget {
 }
 
 // ====================================================================== earnings
-class EarningsTab extends StatelessWidget {
+class EarningsTab extends StatefulWidget {
   const EarningsTab({super.key, required this.user});
   final AppUser user;
+
   @override
-  Widget build(BuildContext context) => ListView(
-    padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-    children: [
-      const ScreenTitle(
-        'Earnings & Payout',
-        'Completed orders, transparent fees and final payout.',
-      ),
-      Live<List<HOrder>>(
-        create: () => Db.watchSupplierOrders(user.uid),
-        builder: (context, orders) {
-          final done = orders.where((o) => o.status == 'delivered').toList();
-          final paidOrders = orders
-              .where((o) => o.paymentStatus == 'paid')
-              .toList();
-          final paidAndDelivered = done
-              .where((o) => o.paymentStatus == 'paid')
-              .toList();
-          final received = paidOrders.fold(0.0, (a, o) => a + o.subtotal);
-          final gross = paidAndDelivered.fold(0.0, (a, o) => a + o.subtotal);
-          final fee = gross * platformFeeRate;
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              HCard(
-                accent: HColors.forest,
-                child: Column(
-                  children: [
-                    Row(
-                      children: [
-                        const Expanded(
-                          child: Text(
-                            'Payout-eligible balance',
-                            style: TextStyle(fontWeight: FontWeight.w800),
-                          ),
-                        ),
-                        StatusChip(npr(gross - fee)),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    KV('Completed orders', '${done.length}'),
-                    KV('Payments received', npr(received)),
-                    KV('Paid & delivered', '${paidAndDelivered.length}'),
-                    KV('Payout-eligible gross', npr(gross)),
-                    KV(
-                      'Platform fee (${(platformFeeRate * 100).round()}%)',
-                      '− ${npr(fee)}',
-                    ),
-                    const Divider(),
-                    KV('Final payout', npr(gross - fee), bold: true),
-                  ],
-                ),
-              ),
-              PrimaryButton(
-                'Request payout',
-                paidAndDelivered.isEmpty
-                    ? null
-                    : () async {
-                        try {
-                          await ApiClient.instance.postJson(
-                            '/payouts/request',
-                            body: {'farmerId': user.uid, 'amount': gross - fee},
-                          );
-                          if (context.mounted) {
-                            snack(
-                              context,
-                              'Payout request sent to Harvesta staff.',
-                            );
-                          }
-                        } catch (error) {
-                          if (context.mounted) {
-                            snack(context, 'Could not request payout: $error');
-                          }
-                        }
-                      },
-              ),
-              const SectionHeader('Completed order records'),
-              if (done.isEmpty)
-                const SizedBox(
-                  height: 220,
-                  child: Center(
-                    child: EmptyState(
-                      'Delivered orders will be listed here.',
-                      icon: Icons.receipt_long_outlined,
-                      center: true,
-                    ),
-                  ),
-                ),
-              for (final o in done)
+  State<EarningsTab> createState() => _EarningsTabState();
+}
+
+class _EarningsTabState extends State<EarningsTab> {
+  FarmerPayoutSummary? _summary;
+  bool _loadingSummary = true;
+  bool _requesting = false;
+  bool _legacyServerFallback = false;
+  String? _summaryError;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPayouts();
+  }
+
+  Future<void> _loadPayouts() async {
+    if (mounted) {
+      setState(() {
+        _loadingSummary = true;
+        _summaryError = null;
+      });
+    }
+    try {
+      final res = await ApiClient.instance.getJson('/payouts/mine');
+      if (!mounted) return;
+      setState(() {
+        _summary = FarmerPayoutSummary.fromMap(res);
+        _legacyServerFallback = false;
+        _loadingSummary = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      if (e.statusCode == 404) {
+        setState(() {
+          _legacyServerFallback = true;
+          _loadingSummary = false;
+        });
+      } else {
+        setState(() {
+          _summaryError = e.toString();
+          _loadingSummary = false;
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _summaryError = e.toString();
+        _loadingSummary = false;
+      });
+    }
+  }
+
+  String _payoutStatusLabel(String status) {
+    switch (status) {
+      case 'approved':
+        return 'Approved';
+      case 'paid':
+        return 'Paid';
+      case 'rejected':
+        return 'Rejected';
+      default:
+        return 'Requested';
+    }
+  }
+
+  Future<void> _requestPayout(double available) async {
+    if (available < 0.01 || _requesting) return;
+    setState(() => _requesting = true);
+    try {
+      await ApiClient.instance.postJson(
+        '/payouts/request',
+        body: {'farmerId': widget.user.uid, 'amount': available},
+      );
+      if (mounted) {
+        snack(context, 'Payout request sent to Harvesta staff.');
+      }
+      await _loadPayouts();
+    } catch (error) {
+      if (mounted) {
+        snack(context, 'Could not request payout: $error');
+      }
+    } finally {
+      if (mounted) setState(() => _requesting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => RefreshIndicator(
+    onRefresh: _loadPayouts,
+    child: ListView(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+      children: [
+        const ScreenTitle(
+          'Earnings & Payout',
+          'Completed orders, transparent fees and final payout.',
+        ),
+        Live<List<HOrder>>(
+          create: () => Db.watchSupplierOrders(widget.user.uid),
+          builder: (context, orders) {
+            final done = orders.where((o) => o.status == 'delivered').toList();
+            final paidOrders = orders
+                .where((o) => o.paymentStatus == 'paid')
+                .toList();
+            final paidAndDelivered = done
+                .where((o) => o.paymentStatus == 'paid')
+                .toList();
+            final received = paidOrders.fold(0.0, (a, o) => a + o.subtotal);
+            final gross = paidAndDelivered.fold(0.0, (a, o) => a + o.subtotal);
+            final fee = gross * platformFeeRate;
+            final earned = gross - fee;
+            final reserved = _summary?.reserved ?? 0.0;
+            final available = _summary != null
+                ? (earned - reserved).clamp(0.0, double.infinity)
+                : (_legacyServerFallback ? earned : 0.0);
+            final canRequest =
+                !_loadingSummary && available >= 1 && !_requesting;
+            final payouts = _summary?.payouts ?? const <PayoutRequest>[];
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
                 HCard(
+                  accent: HColors.forest,
                   child: Column(
                     children: [
-                      KV('#${o.number} • ${dShort(o.deliveryDate)}', ''),
-                      KV(
-                        'Gross ${npr(o.subtotal)} − fee ${npr(o.subtotal * platformFeeRate)}',
-                        npr(o.subtotal * (1 - platformFeeRate)),
-                        bold: true,
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Available payout balance',
+                              style: TextStyle(fontWeight: FontWeight.w800),
+                            ),
+                          ),
+                          if (_loadingSummary)
+                            const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          else
+                            StatusChip(npr(available)),
+                        ],
                       ),
-                      KV('Payment method', o.payment),
+                      const SizedBox(height: 6),
+                      KV('Completed orders', '${done.length}'),
+                      KV('Payments received', npr(received)),
+                      KV('Paid & delivered', '${paidAndDelivered.length}'),
+                      KV('Payout-eligible gross', npr(gross)),
                       KV(
-                        'Payment status',
-                        o.paymentStatus == 'paid' ? 'Paid' : 'Awaiting payment',
+                        'Platform fee (${(platformFeeRate * 100).round()}%)',
+                        '− ${npr(fee)}',
                       ),
+                      KV('Total net earned', npr(earned)),
+                      if (reserved > 0)
+                        KV('Requested / paid out', '− ${npr(reserved)}'),
+                      const Divider(),
+                      KV('Available for payout', npr(available), bold: true),
                     ],
                   ),
                 ),
-            ],
-          );
-        },
-      ),
-    ],
+                if (_summaryError != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: HCard(
+                      accent: HColors.orange,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Could not sync payout history: $_summaryError',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _loadPayouts,
+                            child: const Text('Retry'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                PrimaryButton(
+                  'Request payout',
+                  canRequest ? () => _requestPayout(available) : null,
+                  loading: _requesting,
+                ),
+                if (_summary != null || payouts.isNotEmpty) ...[
+                  const SectionHeader('Payout history'),
+                  if (payouts.isEmpty)
+                    const HCard(
+                      child: Text(
+                        'No payout requests yet.',
+                        style: TextStyle(color: HColors.muted, fontSize: 12.5),
+                      ),
+                    ),
+                  for (final p in payouts)
+                    HCard(
+                      accent: p.status == 'paid'
+                          ? HColors.forest
+                          : (p.status == 'rejected'
+                                ? HColors.danger
+                                : HColors.orange),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  npr(p.amount),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                Text(
+                                  'Requested on ${dShort(p.createdAt)}',
+                                  style: const TextStyle(
+                                    color: HColors.muted,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          StatusChip(_payoutStatusLabel(p.status)),
+                        ],
+                      ),
+                    ),
+                ],
+                const SectionHeader('Completed order records'),
+                if (done.isEmpty)
+                  const SizedBox(
+                    height: 220,
+                    child: Center(
+                      child: EmptyState(
+                        'Delivered orders will be listed here.',
+                        icon: Icons.receipt_long_outlined,
+                        center: true,
+                      ),
+                    ),
+                  ),
+                for (final o in done)
+                  HCard(
+                    child: Column(
+                      children: [
+                        KV('#${o.number} • ${dShort(o.deliveryDate)}', ''),
+                        KV(
+                          'Gross ${npr(o.subtotal)} − fee ${npr(o.subtotal * platformFeeRate)}',
+                          npr(o.subtotal * (1 - platformFeeRate)),
+                          bold: true,
+                        ),
+                        KV('Payment method', o.payment),
+                        KV(
+                          'Payment status',
+                          o.paymentStatus == 'paid'
+                              ? 'Paid'
+                              : 'Awaiting payment',
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+      ],
+    ),
   );
 }
 

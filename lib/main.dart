@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
@@ -13,6 +15,7 @@ import 'screens/auth/auth_pages.dart';
 import 'screens/business/business_shell.dart';
 import 'screens/farmer/farmer_shell.dart';
 import 'screens/offline_page.dart';
+import 'services/api_client.dart';
 import 'services/auth_service.dart';
 import 'services/db.dart';
 import 'services/notification_service.dart';
@@ -21,6 +24,7 @@ import 'state/cart_state.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  unawaited(ApiClient.instance.warmUp());
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
   await NotificationService.instance.init();
   runApp(const HarvestaApp());
@@ -87,6 +91,9 @@ class UserRouter extends StatelessWidget {
         );
       }
       Session.user = user;
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => NotificationService.instance.handlePendingNotificationIfReady(),
+      );
       switch (user.role) {
         case 'farmer':
           return FarmerShell(user: user);

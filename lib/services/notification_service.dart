@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
@@ -33,6 +34,7 @@ class NotificationService {
   );
   bool _initialized = false;
   bool _localNotificationsReady = false;
+  Map<String, dynamic>? _pendingNotificationData;
 
   Future<void> init() async {
     if (_initialized) return;
@@ -44,9 +46,9 @@ class NotificationService {
     if (defaultTargetPlatform == TargetPlatform.android) {
       await _localNotifications.initialize(
         const InitializationSettings(
-          android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+          android: AndroidInitializationSettings('@drawable/ic_stat_harvesta'),
         ),
-        onDidReceiveNotificationResponse: (_) => _openNotifications(),
+        onDidReceiveNotificationResponse: _onLocalNotificationTap,
       );
       await _localNotifications
           .resolvePlatformSpecificImplementation<
@@ -70,11 +72,40 @@ class NotificationService {
     FirebaseMessaging.onMessage.listen(_onForegroundMessage);
 
     // Tapped from background state.
-    FirebaseMessaging.onMessageOpenedApp.listen((_) => _openNotifications());
+    FirebaseMessaging.onMessageOpenedApp.listen(
+      (message) => _handleNotificationTap(message.data),
+    );
 
     // Cold start: app launched from a notification tap.
     final initial = await _messaging.getInitialMessage();
-    if (initial != null) _openNotifications();
+    if (initial != null) _handleNotificationTap(initial.data);
+  }
+
+  /// Navigates using a deferred notification tap once the user session loads.
+  void handlePendingNotificationIfReady() {
+    final pending = _pendingNotificationData;
+    if (pending == null) return;
+    if (_openTarget(pending)) {
+      _pendingNotificationData = null;
+    }
+  }
+
+  void _onLocalNotificationTap(NotificationResponse response) {
+    final payload = response.payload;
+    if (payload == null || payload.isEmpty) {
+      _handleNotificationTap(const {});
+      return;
+    }
+    try {
+      final decoded = jsonDecode(payload);
+      if (decoded is Map) {
+        _handleNotificationTap(Map<String, dynamic>.from(decoded));
+        return;
+      }
+    } catch (_) {
+      // Fall back to opening the notifications screen on malformed payload.
+    }
+    _handleNotificationTap(const {});
   }
 
   void _onForegroundMessage(RemoteMessage message) {
@@ -107,23 +138,33 @@ class NotificationService {
             'harvesta_alerts',
             'Harvesta alerts',
             channelDescription: 'Order, verification and account updates',
-            icon: '@mipmap/ic_launcher',
+            icon: '@drawable/ic_stat_harvesta',
             importance: Importance.max,
             priority: Priority.high,
           ),
         ),
+        payload: message.data.isEmpty ? null : jsonEncode(message.data),
       );
     } catch (error) {
       debugPrint('Could not display Android notification: $error');
     }
   }
 
-  void _openNotifications() {
+  void _handleNotificationTap(Map<String, dynamic> data) {
+    final copy = Map<String, dynamic>.from(data);
+    if (!_openTarget(copy)) {
+      _pendingNotificationData = copy;
+    }
+  }
+
+  bool _openTarget(Map<String, dynamic> data) {
     final uid = Session.user?.uid;
-    if (uid == null) return;
-    navigatorKey.currentState?.push(
-      MaterialPageRoute(builder: (_) => NotificationsPage(uid: uid)),
-    );
+    final nav = navigatorKey.currentState;
+    if (uid == null || nav == null) return false;
+    if (!openNotificationTarget(nav, data)) {
+      nav.push(MaterialPageRoute(builder: (_) => NotificationsPage(uid: uid)));
+    }
+    return true;
   }
 
   Future<void> _registerToken(String token) async {

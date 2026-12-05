@@ -1,9 +1,14 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:harvesta/core/api_config.dart';
 import 'package:harvesta/core/utils.dart';
 import 'package:harvesta/models/models.dart';
 import 'package:harvesta/state/cart_state.dart';
 
 void main() {
+  test('default API base URL points to hosted Render service', () {
+    expect(ApiConfig.baseUrl, 'https://harvesta-vkol.onrender.com');
+  });
+
   test('NPR formatting', () => expect(npr(4750), 'NPR 4,750'));
   test('validators', () {
     expect(emailV('a@b.com'), isNull);
@@ -76,5 +81,29 @@ void main() {
     expect(cart.canAdd(secondProduct), isTrue);
     cart.add(secondProduct, 20);
     expect(cart.lines, hasLength(2));
+  });
+
+  test('farmer payout summary parses available balance and history', () {
+    final summary = FarmerPayoutSummary.fromMap({
+      'gross': 10000,
+      'fee': 300,
+      'earned': 9700,
+      'reserved': 4000,
+      'available': 5700,
+      'payouts': [
+        {
+          'id': 'payout-1',
+          'farmerId': 'farmer-1',
+          'amount': 4000,
+          'status': 'paid',
+          'createdAt': '2026-12-01T10:00:00.000Z',
+        },
+      ],
+    });
+
+    expect(summary.available, 5700);
+    expect(summary.reserved, 4000);
+    expect(summary.payouts, hasLength(1));
+    expect(summary.payouts.single.status, 'paid');
   });
 }

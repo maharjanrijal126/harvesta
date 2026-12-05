@@ -16,7 +16,20 @@ class ApiClient {
   ApiClient._();
   static final ApiClient instance = ApiClient._();
 
+  static const Duration _requestTimeout = Duration(seconds: 65);
+
   final http.Client _client = http.Client();
+
+  /// Best-effort unauthenticated health ping to wake the hosted server early.
+  Future<void> warmUp() async {
+    try {
+      await _client
+          .get(Uri.parse('${ApiConfig.baseUrl}/health'))
+          .timeout(_requestTimeout);
+    } catch (_) {
+      // Best-effort only; never surface startup warm-up errors.
+    }
+  }
 
   Future<String> _idToken() async {
     final user = FirebaseAuth.instance.currentUser;
@@ -38,10 +51,10 @@ class ApiClient {
             },
             body: body == null ? null : jsonEncode(body),
           )
-          .timeout(const Duration(seconds: 20));
+          .timeout(_requestTimeout);
     } on TimeoutException {
       throw ApiRequestException(
-        'The API at ${ApiConfig.baseUrl} did not respond within 20 seconds. '
+        'The API at ${ApiConfig.baseUrl} did not respond within ${_requestTimeout.inSeconds} seconds. '
         'Check that the server is running and this device can reach that address. '
         'The request may have completed on the server; refresh the order list before retrying.',
       );
@@ -66,10 +79,10 @@ class ApiClient {
             Uri.parse('${ApiConfig.baseUrl}$path'),
             headers: {'Authorization': 'Bearer $token'},
           )
-          .timeout(const Duration(seconds: 20));
+          .timeout(_requestTimeout);
     } on TimeoutException {
       throw ApiRequestException(
-        'The API at ${ApiConfig.baseUrl} did not respond within 20 seconds. '
+        'The API at ${ApiConfig.baseUrl} did not respond within ${_requestTimeout.inSeconds} seconds. '
         'Check that the server is running and this device can reach that address.',
       );
     } on SocketException catch (error) {

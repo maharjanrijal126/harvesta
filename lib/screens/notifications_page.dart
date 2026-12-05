@@ -1,9 +1,42 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/theme.dart';
 import '../core/widgets.dart';
 import '../models/models.dart';
 import '../services/db.dart';
+import '../services/session.dart';
+import 'business/order_pages.dart';
+import 'farmer/farmer_pages.dart';
+
+/// Navigates to the screen matching a notification payload (such as an order).
+/// Returns true when a destination route was pushed.
+bool openNotificationTarget(
+  NavigatorState navigator,
+  Map<String, dynamic> data,
+) {
+  final orderId = data['orderId']?.toString().trim() ?? '';
+  if (orderId.isEmpty) return false;
+  final role = Session.user?.role;
+  if (role == 'farmer') {
+    navigator.push(
+      MaterialPageRoute(
+        builder: (_) => CollectionDetailsPage(orderId: orderId),
+      ),
+    );
+    return true;
+  }
+  if (role == 'business') {
+    navigator.push(
+      MaterialPageRoute(
+        builder: (_) => BusinessOrderDetailsPage(orderId: orderId),
+      ),
+    );
+    return true;
+  }
+  return false;
+}
 
 /// Formats a timestamp as a short relative string (e.g. "5m", "3h", "2d").
 String _timeAgo(DateTime t) {
@@ -68,9 +101,18 @@ class NotificationsPage extends StatelessWidget {
           itemCount: items.length,
           itemBuilder: (context, i) {
             final n = items[i];
+            final hasOrderTarget =
+                (n.data['orderId']?.trim().isNotEmpty ?? false) &&
+                (Session.user?.role == 'business' ||
+                    Session.user?.role == 'farmer');
             return HCard(
               accent: n.read ? null : HColors.forest,
-              onTap: () => Db.markNotificationRead(uid, n.id),
+              onTap: () {
+                if (!n.read) {
+                  unawaited(Db.markNotificationRead(uid, n.id));
+                }
+                openNotificationTarget(Navigator.of(context), n.data);
+              },
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -109,6 +151,14 @@ class NotificationsPage extends StatelessWidget {
                                 fontSize: 11,
                               ),
                             ),
+                            if (hasOrderTarget) ...[
+                              const SizedBox(width: 4),
+                              const Icon(
+                                Icons.chevron_right,
+                                size: 16,
+                                color: HColors.muted,
+                              ),
+                            ],
                           ],
                         ),
                         const SizedBox(height: 2),
